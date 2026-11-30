@@ -104,6 +104,17 @@ describe Github::Build::JobsWithoutWebhook do
       expect(described_class.poll(0)).to be_nil
     end
 
+    # Delayed Job would give up after its attempts and nothing else restarts the chain.
+    it 'keeps the chain going when the GitHub authentication fails' do
+      job
+      allow(Github::Check).to receive(:new).and_raise(RuntimeError, 'Github Authentication Failed')
+
+      expect { described_class.poll(check_suite.id) }.not_to raise_error
+
+      expect(job.reload.status).to eq('queued')
+      expect(delayed_poll).to have_received(:poll).with(check_suite.id)
+    end
+
     it 'marks a queued job in progress when Bamboo started it' do
       bamboo_result('InProgress')
 

@@ -35,8 +35,18 @@ module Github
         check_suite = CheckSuite.find_by(id: check_suite_id)
         return if check_suite.nil? or !pollable?(check_suite)
 
-        new(check_suite).poll
+        poll_once(check_suite)
         schedule(check_suite)
+      end
+
+      # Nothing else schedules the chain again, so an error here (e.g. GitHub authentication down) must not
+      # make Delayed Job give up on it: the next poll reads the jobs again. Re-raising would also leave the
+      # failed job retrying alongside the new one, two chains for the same execution.
+      def self.poll_once(check_suite)
+        new(check_suite).poll
+      rescue StandardError => e
+        GithubLogger.instance.create('github_build_action.log', Logger::INFO)
+                    .error("[#{name}] Polling CheckSuite #{check_suite.id} failed: #{e.class} #{e.message}")
       end
 
       # Stops once every job without webhook is final, the execution is closed or a newer one replaced it.

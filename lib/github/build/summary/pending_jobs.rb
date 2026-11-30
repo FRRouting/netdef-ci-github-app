@@ -9,6 +9,7 @@
 #  frozen_string_literal: true
 
 require_relative '../../../bamboo_ci/result'
+require_relative '../summary_refresh'
 
 module Github
   module Build
@@ -50,20 +51,22 @@ module Github
             .confirm(job.id, agent, attempt)
         end
 
-        # A job already saved as finished does not read Bamboo again, but its stage summary is still built while
-        # the stage is open: a retry after the summary failed must not leave the stage stuck.
+        # A confirmed job takes the same follow-up as a hook (Github::UpdateStatus): SummaryRefresh rebuilds the
+        # summaries on the pull request's queue and finishes the execution when this was its last open job.
+        # A job already saved as finished does not read Bamboo again, but the refresh is still scheduled while
+        # the stage is open: a retry after the scheduling failed must not leave the stage stuck.
         def self.confirm_job(job_id, agent, attempt)
           job = CiJob.find_by(id: job_id)
           stage = job&.stage
           return if stage.nil?
-          return finish_open_stage(stage, agent) unless job.queued? or job.in_progress?
-          return finish_stage(stage, agent) if new(Github::Check.new(job.check_suite), agent).sync_job(job)
+          return refresh_open_stage(job, stage) unless job.queued? or job.in_progress?
+          return SummaryRefresh.schedule(job) if new(Github::Check.new(job.check_suite), agent).sync_job(job)
 
           schedule_confirm(job, agent, attempt + 1) if attempt < CONFIRM_ATTEMPTS
         end
 
-        def self.finish_open_stage(stage, agent)
-          finish_stage(stage, agent) if stage.queued? or stage.in_progress?
+        def self.refresh_open_stage(job, stage)
+          SummaryRefresh.schedule(job) if stage.queued? or stage.in_progress?
         end
 
         def self.finish_stage(stage, agent)
