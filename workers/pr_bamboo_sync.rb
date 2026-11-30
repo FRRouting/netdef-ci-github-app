@@ -7,7 +7,7 @@
 #  1. Lists open PRs updated within the 24h-2h window for each known repository
 #  2. Fetches active (in_progress / queued) GitHub check runs per PR
 #  3. Validates the corresponding Bamboo CI execution status
-#  4. Syncs stale check suites (GitHub active but Bamboo done)
+#  4. Syncs stale check suites (GitHub active but Bamboo answers 404: no longer building)
 #
 #  Usage (run from project root):
 #    RACK_ENV=production ruby workers/pr_bamboo_sync.rb
@@ -103,7 +103,7 @@ class PrBambooSync
   def validate_suite(check_suite, github_run_count)
     bamboo_status = fetch_bamboo_status(check_suite.bamboo_ci_ref)
     db_running    = check_suite.running?
-    status        = classify(bamboo_finished?(bamboo_status), bamboo_status)
+    status        = classify(bamboo_status)
 
     log_suite_result(check_suite.bamboo_ci_ref, github_run_count, db_running, bamboo_status, status)
 
@@ -118,51 +118,39 @@ class PrBambooSync
 
   def log_suite_result(bamboo_ref, github_run_count, db_running, bamboo_status, status)
     db_state     = db_running ? 'running' : 'done'
-    bamboo_stage = bamboo_status&.dig('currentStage') || 'N/A'
+    bamboo_stage = bamboo_status.is_a?(Hash) ? bamboo_status['currentStage'] || 'N/A' : 'N/A'
     msg = "    bamboo=#{bamboo_ref} | gh_runs=#{github_run_count} "
     msg += "| DB: #{db_state} | Bamboo stage: #{bamboo_stage} | #{status}"
     log_and_print msg
   end
 
+  # The answer carries its HTTP status ('http-status'), so an error page is not read as a stopped build.
   def fetch_bamboo_status(bamboo_ref)
-    get_request(URI(bamboo_url("/rest/api/latest/result/status/#{bamboo_ref}")))
+    get_request_with_status(URI(bamboo_url("/rest/api/latest/result/status/#{bamboo_ref}")))
   rescue StandardError => e
     @logger.error "    Failed fetching Bamboo status for #{bamboo_ref}: #{e.message}"
     nil
   end
 
-  # Returns true when Bamboo considers the build no longer active.
-  def bamboo_finished?(status)
-    return true if status.nil? || status.empty?
+  # Bamboo answers /result/status with 200 while the build runs and 404 once it is no longer building. Any other
+  # answer (401/403 credentials, 5xx, timeout) says nothing about the build: it is only reported, never synced.
+  # The progress probe and the current stage are not used: a build past twice its average duration, or in its
+  # Final stage, is still running.
+  def classify(bamboo_status)
+    return :unreachable unless bamboo_status.is_a?(Hash)
 
-    bamboo_stopped?(status) || bamboo_at_final_stage?(status) || bamboo_progress_done?(status)
+    case bamboo_status['http-status']
+    when 200 then :ok_running
+    when 404 then :stale
+    else :unreachable
+    end
   end
 
-  # Bamboo returns a 'message' key with no 'finished' key when a plan was stopped.
-  def bamboo_stopped?(status)
-    status.key?('message') && !status.key?('finished')
-  end
-
-  def bamboo_at_final_stage?(status)
-    status['currentStage']&.casecmp('final')&.zero?
-  end
-
-  # percentageCompleted >= 2.0 means Bamboo's progress probe considers the build done.
-  def bamboo_progress_done?(status)
-    status.dig('progress', 'percentageCompleted').to_f >= 2.0
-  end
-
-  # GitHub active runs are the source of truth; classify solely based on Bamboo's response.
-  def classify(bamboo_done, bamboo_status)
-    return :unreachable if bamboo_status.nil? || bamboo_status.empty?
-
-    bamboo_done ? :stale : :ok_running
-  end
-
+  # Not forced as hanged: Finished reads Bamboo again and keeps the execution open if it is still running.
   def sync(check_suite)
     @logger.info "  Triggering sync for #{check_suite.bamboo_ci_ref}"
     Github::PlanExecution::Finished
-      .new({ 'bamboo_ref' => check_suite.bamboo_ci_ref, 'hanged' => true })
+      .new({ 'bamboo_ref' => check_suite.bamboo_ci_ref })
       .finished
   rescue StandardError => e
     @logger.error "  Sync failed for #{check_suite.bamboo_ci_ref}: #{e.message}"
