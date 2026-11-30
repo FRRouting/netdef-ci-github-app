@@ -326,13 +326,26 @@ describe Github::Build::Action do
     before do
       allow(BambooCi::PlanSpecs).to receive(:jobs).and_return(specs)
       allow(Github::Build::JobsWithoutWebhook).to receive(:schedule)
+      allow(Github::Build::JobsWithoutWebhook).to receive(:detect_later)
     end
 
-    it 'creates the job without webhook and schedules its polling' do
+    # The Bamboo Specs are read in a Delayed Job, not inside the GitHub webhook that runs this.
+    it 'creates the job with the hook behaviour and leaves the detection to a Delayed Job' do
       action.create_summary
 
-      expect(CiJob.find_by(job_ref: ci_job.job_ref).webhook).to be(false)
-      expect(Github::Build::JobsWithoutWebhook).to have_received(:schedule).with(check_suite)
+      expect(CiJob.find_by(job_ref: ci_job.job_ref).webhook).to be(true)
+      expect(BambooCi::PlanSpecs).not_to have_received(:jobs)
+      expect(Github::Build::JobsWithoutWebhook).to have_received(:detect_later).with(check_suite)
+      expect(Github::Build::JobsWithoutWebhook).not_to have_received(:schedule)
+    end
+
+    # An earlier attempt may have saved every job and failed before queuing the detection.
+    it 'detects again when a resumed setup creates no job' do
+      action.create_summary
+      described_class.new(check_suite, fake_github_check, jobs, 'Tato').create_summary(resume: true)
+
+      expect(Github::Build::JobsWithoutWebhook).to have_received(:detect_later).with(check_suite).twice
+      expect(Github::Build::JobsWithoutWebhook).not_to have_received(:schedule)
     end
   end
 end

@@ -186,6 +186,37 @@ describe Github::Build::Summary::PendingJobs do
       end
     end
 
+    # The hook path (Github::UpdateStatus) or a retry may change the job while Bamboo is being read.
+    context 'when the job changes while Bamboo is being read' do
+      def change_job_during_read(**attributes)
+        allow(BambooCi::Result).to receive(:fetch).with(job.job_ref, expand: '') do
+          CiJob.where(id: job.id).update_all(attributes)
+          result('Successful')
+        end
+      end
+
+      it 'drops the result when a hook finished the job meanwhile' do
+        change_job_during_read(status: CiJob.statuses[:failure])
+
+        described_class.confirm_job(job.id, 'Github', 1)
+
+        expect(job.reload.status).to eq('failure')
+        expect(github).not_to have_received(:success)
+        expect(Github::Build::SummaryRefresh).not_to have_received(:schedule)
+        expect(SyncPendingJobs).not_to have_received(:delay)
+      end
+
+      it 'drops the result when a retry re-queued the job meanwhile' do
+        change_job_during_read(retry: 1)
+
+        described_class.confirm_job(job.id, 'Github', 1)
+
+        expect(job.reload.status).to eq('queued')
+        expect(Github::Build::SummaryRefresh).not_to have_received(:schedule)
+        expect(SyncPendingJobs).not_to have_received(:delay)
+      end
+    end
+
     it 'does nothing for a job that no longer exists' do
       expect(described_class.confirm_job(0, 'Github', 1)).to be_nil
     end

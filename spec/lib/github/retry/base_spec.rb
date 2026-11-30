@@ -34,13 +34,13 @@ describe Github::Retry::Base do
         unavailable = instance_double(Github::Build::UnavailableJobs, update: true)
         allow(Github::Build::UnavailableJobs).to receive(:new).and_return(unavailable)
         allow(SlackBot.instance).to receive(:execution_started_notification)
-        allow(Github::Build::JobsWithoutWebhook).to receive(:schedule)
+        allow(Github::Build::JobsWithoutWebhook).to receive(:detect_later)
       end
 
-      it 'polls the re-queued jobs without webhook again' do
+      it 'detects the jobs without webhook again, which restarts their polling' do
         retry_flow.send(:retry_once)
 
-        expect(Github::Build::JobsWithoutWebhook).to have_received(:schedule).with(check_suite)
+        expect(Github::Build::JobsWithoutWebhook).to have_received(:detect_later).with(check_suite)
       end
     end
 

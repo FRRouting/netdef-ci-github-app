@@ -13,6 +13,8 @@ describe Github::Retry::Command do
   let(:fake_unavailable) { Github::Build::UnavailableJobs.new(nil) }
 
   before do
+    # The retry queues the detection of jobs without webhook, which runs inline here: no Bamboo Specs.
+    allow(BambooCi::PlanSpecs).to receive(:jobs).and_return(nil)
     allow(File).to receive(:read).and_return('')
     allow(OpenSSL::PKey::RSA).to receive(:new).and_return(OpenSSL::PKey::RSA.new(2048))
     allow(Github::Build::UnavailableJobs).to receive(:new).and_return(fake_unavailable)

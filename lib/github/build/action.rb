@@ -20,7 +20,6 @@
 #  frozen_string_literal: true
 
 require_relative 'jobs_without_webhook'
-require_relative 'webhook_detector'
 
 module Github
   module Build
@@ -73,7 +72,7 @@ module Github
         logger(Logger::INFO, "@jobs - #{@jobs.inspect}")
         create_jobs(rerun, resume)
         create_timeout_worker
-        Github::Build::JobsWithoutWebhook.schedule(@check_suite)
+        start_jobs_without_webhook
       end
 
       private
@@ -146,13 +145,14 @@ module Github
 
         logger(Logger::INFO, "create_jobs - #{job.inspect} -> #{stage.inspect}")
 
-        CiJob.create(check_suite: @check_suite, name: job[:name], job_ref: job[:job_ref], stage: stage,
-                     webhook: webhook_detector.webhook?(job))
+        CiJob.create(check_suite: @check_suite, name: job[:name], job_ref: job[:job_ref], stage: stage)
       end
 
-      # Built on first use: a resumed setup whose jobs all exist does not read the plan from Bamboo.
-      def webhook_detector
-        @webhook_detector ||= Github::Build::WebhookDetector.new(@check_suite)
+      # Telling which jobs lack the webhook reads the plan's Bamboo Specs, which can take seconds, and this runs
+      # inside the GitHub webhook: the jobs are checked in a Delayed Job, which then starts the polling. A resumed
+      # setup detects again: an earlier attempt may have saved every job and failed before queuing the detection.
+      def start_jobs_without_webhook
+        Github::Build::JobsWithoutWebhook.detect_later(@check_suite)
       end
 
       ##

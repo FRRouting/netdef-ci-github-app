@@ -7,12 +7,48 @@
 #  Copyright (c) 2026 by
 #  Network Device Education Foundation, Inc. ("NetDEF")
 #
-# Only runs when netdef_ci_legacy_units is set: stops a manual installation (e.g. deployment/github_server.service)
-# so it does not keep the port and the jobs. Its cron entries (bin/watch_dog_*.sh, bin/pr_bamboo_sync.sh) are not
-# touched: remove them by hand, the timers of this role replace them.
+# Ansible is the only supported deployment. This removes what a manual installation left on the host, so it does not
+# compete with the new services for the port and the jobs:
+#   - the systemd units listed in netdef_ci_legacy_units (e.g. github_server.service): stopped, disabled and their
+#     unit file removed from /etc/systemd/system;
+#   - the cron entries of netdef_ci_legacy_cron_users that match netdef_ci_legacy_cron_pattern (bin/watch_dog_*.sh,
+#     bin/pr_bamboo_sync.sh): the watchdog and pr-sync timers of this role replace them.
+# Units and crontabs that are not there are skipped, so the tasks are idempotent. The old checkout (e.g.
+# /home/githubchecks/server) is not deleted: it may still hold keys or configuration to copy.
+- name: Read the systemd units present on the host
+  ansible.builtin.service_facts:
+  when: netdef_ci_legacy_units | length > 0
+
 - name: Stop and disable the units of the manual installation
   ansible.builtin.systemd_service:
     name: "{{ item }}"
     state: stopped
     enabled: false
+  loop: "{{ netdef_ci_legacy_units | select('in', ansible_facts.services | default({})) | list }}"
+
+- name: Remove the unit files of the manual installation
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}"
+    state: absent
   loop: "{{ netdef_ci_legacy_units }}"
+  notify: Reload systemd
+
+- name: Read the crontabs of the manual installation
+  ansible.builtin.command:
+    argv: [crontab, -l, -u, "{{ item }}"]
+  register: netdef_ci_legacy_crontabs
+  changed_when: false
+  failed_when: false   # "no crontab for <user>" (rc 1) or an unknown user: nothing to remove
+  loop: "{{ netdef_ci_legacy_cron_users }}"
+
+- name: Remove the cron entries of the manual installation
+  ansible.builtin.command:
+    argv: [crontab, -u, "{{ item.item }}", "-"]
+    stdin: "{{ item.stdout_lines | reject('search', netdef_ci_legacy_cron_pattern) | join('\n') }}"
+  loop: "{{ netdef_ci_legacy_crontabs.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when:
+    - item.rc == 0
+    - item.stdout_lines | select('search', netdef_ci_legacy_cron_pattern) | list | length > 0
+  changed_when: true

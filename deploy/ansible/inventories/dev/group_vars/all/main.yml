@@ -24,5 +24,6 @@ netdef_ci_timers:
   watchdog: {enabled: true, on_calendar: "*:0/15"}
   pr_sync: {enabled: false, on_calendar: "hourly"}
 
-# Manual installation to stop on this host (deployment/github_server.service style); empty = untouched.
-# netdef_ci_legacy_units: [github_server_devel.service]
+# Manual installation removed on deploy (unit and cron entries; skipped once gone). Ansible is the only deployment.
+netdef_ci_legacy_units: [github_server_devel.service]
+netdef_ci_legacy_cron_users: [githubchecks_devel]

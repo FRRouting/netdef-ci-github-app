@@ -30,11 +30,12 @@ On 2026-11-21, `FRR-PULLREQ3` and `FRR-FRRSECURITYPR` each had 3 jobs like this:
 
 ```mermaid
 flowchart TD
-    A["CreateExecutionByPlan / ReRun<br/>Github::Build::Action create_jobs"] --> B["Github::Build::WebhookDetector<br/>reads the plan's Bamboo Specs once<br/>(BambooCi::PlanSpecs)"]
+    A["CreateExecutionByPlan / ReRun<br/>Github::Build::Action create_jobs<br/>(CiJob webhook: true)"] --> A2["JobsWithoutWebhook.detect_later<br/>queue poll_jobs_without_webhook"]
+    A2 --> B["Github::Build::WebhookDetector<br/>reads the plan's Bamboo Specs once<br/>(BambooCi::PlanSpecs)"]
     B --> C{Job runs<br/>in_progress.sh and<br/>complete.sh?}
     C -- yes --> D[CiJob webhook: true<br/>status comes from /update/status]
     C -- "no specs / job not in specs" --> D
-    C -- no --> E[CiJob webhook: false]
+    C -- no --> E[CiJob updated to webhook: false]
     E --> F["JobsWithoutWebhook.schedule<br/>queue poll_jobs_without_webhook"]
 
     F --> G["Read the job result from Bamboo<br/>BambooCi::Result"]
@@ -62,9 +63,12 @@ sequenceDiagram
     participant S as CiJobStatus<br/>(queue github_pr_id % 10)
     participant GH as GitHub
 
-    A->>BB: GET /rest/api/latest/plan/{plan}/specs?format=YAML (once per execution)
-    A->>DB: create CiJob (webhook: false)
-    A->>Q: enqueue poll(check_suite_id) in 2 min<br/>(only one pending per execution)
+    A->>DB: create CiJob (webhook: true)
+    A->>Q: enqueue detect(check_suite_id)<br/>(the GitHub webhook does not wait for Bamboo)
+    Q->>P: PollJobsWithoutWebhook.detect(check_suite_id)
+    P->>BB: GET /rest/api/latest/plan/{plan}/specs?format=YAML (once per execution)
+    P->>DB: open jobs without the scripts: webhook false
+    P->>Q: enqueue poll(check_suite_id) in 2 min<br/>(only one pending per execution)
 
     loop while a job without webhook is open
         Q->>P: PollJobsWithoutWebhook.poll(check_suite_id)
@@ -87,6 +91,12 @@ Rules:
 
 - **Fail-safe detection.** When Bamboo does not give the plan's specs (missing permission, error, invalid YAML) or a
   job is not in them, the job keeps the webhook behaviour. This is the same behaviour as before the feature.
+- **Detection outside the GitHub webhook.** `Build::Action` runs while GitHub waits for the webhook answer (10 s
+  limit), and the specs export can be slow. The jobs are created with `webhook: true` and a Delayed Job
+  (`detect`, same queue) reads the specs, flags the jobs that lack the scripts and starts the polling. Until it
+  runs, the jobs keep the hook behaviour. Finished jobs are flagged too, since a partial retry re-opens them with the
+  flag they have. A resumed setup and a partial retry (`Github::Retry::Base`) queue the detection again: the setup
+  may have failed after saving the jobs but before queuing it, and a job may have finished before it ran.
 - **One pending poll per execution.** `JobsWithoutWebhook.schedule` checks `DelayedJobLookup` first and does not
   count the poll that is running (it is still in `delayed_jobs`, locked).
 - **Same path as a hook.** A status change schedules `CiJobStatus` through `Github::Build::SummaryRefresh`, as
@@ -127,7 +137,8 @@ that their status comes from polling, and that the GitHub Check tasks are missin
 | Column `ci_jobs.webhook` (boolean, default `true`) | `db/migrate/20261121120000_add_webhook_to_ci_jobs.rb` |
 | Plan specs export and task parsing | `lib/bamboo_ci/plan_specs.rb` |
 | Webhook rule per job | `lib/github/build/webhook_detector.rb` |
-| Sets `webhook` and schedules polling | `lib/github/build/action.rb` |
+| Enqueues the detection after creating the jobs | `lib/github/build/action.rb` |
+| Sets `webhook` and schedules polling | `lib/github/build/jobs_without_webhook.rb` (`detect`) |
 | Polling | `lib/github/build/jobs_without_webhook.rb`, `workers/poll_jobs_without_webhook.rb` |
 | Summary refresh shared with `/update/status` | `lib/github/build/summary_refresh.rb` |
 | Polling again after `ci:retry` | `lib/github/retry/base.rb` |

@@ -14,6 +14,7 @@ require_relative '../../helpers/github_logger'
 require_relative '../../helpers/prometheus_metrics'
 require_relative 'summary/pending_jobs'
 require_relative 'summary_refresh'
+require_relative 'webhook_detector'
 
 module Github
   module Build
@@ -29,6 +30,30 @@ module Github
         return if pending?(check_suite)
 
         PollJobsWithoutWebhook.delay(run_at: INTERVAL.seconds.from_now.utc, queue: QUEUE).poll(check_suite.id)
+      end
+
+      # The detection reads the plan's Bamboo Specs (see WebhookDetector), too slow for the GitHub webhook that
+      # creates the jobs, so it runs on this queue and then starts the polling chain.
+      def self.detect_later(check_suite)
+        return if DelayedJobLookup.pending(method: :detect, first_arg: check_suite.id, queue: QUEUE)
+                                  .where(locked_at: nil, failed_at: nil).exists?
+
+        PollJobsWithoutWebhook.delay(queue: QUEUE).detect(check_suite.id)
+      end
+
+      # Jobs are created with webhook: true, so until this runs (or if Bamboo does not give the specs) they keep
+      # the hook behaviour. Finished jobs are checked too: the watchdog may close one before this runs, and a
+      # partial retry re-opens it with the flag it has, so it must already say webhook: false to be polled.
+      def self.detect(check_suite_id)
+        check_suite = CheckSuite.find_by(id: check_suite_id)
+        return if check_suite.nil?
+
+        detector = WebhookDetector.new(check_suite)
+        check_suite.ci_jobs.where(webhook: true).find_each do |job|
+          job.update(webhook: false) unless detector.webhook?(name: job.name, job_ref: job.job_ref)
+        end
+
+        schedule(check_suite)
       end
 
       def self.poll(check_suite_id)
