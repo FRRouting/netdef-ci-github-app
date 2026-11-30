@@ -65,6 +65,16 @@ describe PrBambooSync do
       end
     end
 
+    context 'when the check suite still has a stage running in the database' do
+      before { create(:stage, :in_progress, check_suite: check_suite) }
+
+      it 'reports the suite as running in the database' do
+        sync.perform
+
+        expect(sync).to have_received(:puts).with(a_string_including('DB: running')).at_least(:once)
+      end
+    end
+
     context 'when the build runs past twice its average duration, in its Final stage' do
       let(:bamboo_status) do
         { 'finished' => false, 'currentStage' => 'Final', 'progress' => { 'percentageCompleted' => 2.5 },

@@ -199,4 +199,6 @@ class PrBambooSync
 end
 
 # Runs only when executed directly, so the spec can load the class.
+# :nocov:
 PrBambooSync.new.perform if $PROGRAM_NAME == __FILE__
+# :nocov:
