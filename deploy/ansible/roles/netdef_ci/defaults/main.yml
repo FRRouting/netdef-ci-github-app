@@ -73,7 +73,7 @@ netdef_ci_job_workers:
   - {name: topotest, queues: "fetch_topotest_failures"}
   - {name: pending-jobs, queues: "sync_pending_jobs"}
   - {name: jobs-without-webhook, queues: "poll_jobs_without_webhook"}
-# Periodic tasks (systemd timers), replacing the cron entries of bin/watch_dog_*.sh and bin/pr_bamboo_sync.sh.
+# Periodic tasks (systemd timers). They replace the cron entries of the manual installation (see legacy below).
 netdef_ci_timers:
   watchdog: {enabled: true, on_calendar: "*:0/15"}
   pr_sync: {enabled: false, on_calendar: "hourly"}
@@ -92,9 +92,14 @@ netdef_ci_settings: {}
 netdef_ci_database_pool: 10
 
 # --- legacy installation ----------------------------------------------------------------------------------------------
-# Units of a manual installation (e.g. github_server.service from deployment/) to stop and disable before the new
-# services start, so both do not compete for the port and the jobs. Empty = nothing is touched.
+# Ansible is the only supported deployment: what a manual installation left is removed (tasks/legacy.yml).
+# Units (e.g. github_server.service) to stop, disable and delete from /etc/systemd/system before the new services
+# start, so both do not compete for the port and the jobs. Units not present on the host are skipped.
 netdef_ci_legacy_units: []
+# Users whose crontab ran the old periodic scripts; their entries matching the pattern are removed (the watchdog and
+# pr-sync timers replace them). Other entries of the crontab are kept.
+netdef_ci_legacy_cron_users: []
+netdef_ci_legacy_cron_pattern: 'bin/(watch_dog_[A-Za-z0-9_]+|pr_bamboo_sync)\.sh'
 
 # --- migrations --------------------------------------------------------------------------------------------------------
 # false when the database schema is managed elsewhere (e.g. shared with another deployment).

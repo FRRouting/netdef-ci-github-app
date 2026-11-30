@@ -68,7 +68,8 @@ Every queue used by the code must be in some worker of `netdef_ci_job_workers`, 
 | same                                        | `netdef_ci_version`            | tag/commit (mandatory in production)                              |
 | same                                        | `netdef_ci_ci_host`            | Bamboo host used in `https://<host>/browse/<KEY>` links           |
 | same                                        | `netdef_ci_timers`             | schedules replacing the cron entries                              |
-| same                                        | `netdef_ci_legacy_units`       | units of the manual installation to stop (optional)               |
+| same                                        | `netdef_ci_legacy_units`       | units of the manual installation to remove (skipped if absent)    |
+| same                                        | `netdef_ci_legacy_cron_users`  | users whose old cron entries are removed (skipped if absent)      |
 | `vault.yml` (encrypted)                     | `vault_netdef_ci_*`            | database, webhook secret (≥ 16 characters), Bamboo, Slack, Apps   |
 
 The vault uses the same variable names as the Python deployment; a `postgresql+psycopg://` database URL is accepted and
@@ -114,13 +115,23 @@ To only reconfigure without checking Ruby again: `--tags app`. Ruby is built onl
 
 ## Moving from the manual installation
 
-Today production runs `deployment/github_server.service` (user `githubchecks`, port 4667) and cron entries for
-`bin/watch_dog_prod.sh` and `bin/pr_bamboo_sync.sh`. On the first deploy:
+Ansible is the **only** supported deployment. The manual installation (`github_server.service` running
+`deployment/server.sh`, user `githubchecks`, port 4667, and cron entries for `bin/watch_dog_prod.sh` and
+`bin/pr_bamboo_sync.sh`) is no longer in the repository, and the role removes what it left on the host
+(`tasks/legacy.yml`, enabled in both inventories):
 
-1. Set `netdef_ci_legacy_units: [github_server.service]` in the inventory: the role stops and disables it before the new
-   services start (both would compete for the port and the jobs).
-2. Remove the cron entries by hand: the `netdef-ci-ruby-watchdog` and `netdef-ci-ruby-pr-sync` timers replace them.
+1. `netdef_ci_legacy_units: [github_server.service]`: the unit is stopped, disabled and its file removed from
+   `/etc/systemd/system` before the new services start (both would compete for the port and the jobs).
+2. `netdef_ci_legacy_cron_users: [githubchecks]`: the crontab entries matching `netdef_ci_legacy_cron_pattern`
+   (`bin/watch_dog_*.sh`, `bin/pr_bamboo_sync.sh`) are removed; other entries are kept. The
+   `netdef-ci-ruby-watchdog` and `netdef-ci-ruby-pr-sync` timers replace them.
 3. Point `vault_netdef_ci_database_url` at the existing database; the migrations already applied are skipped.
+
+Both steps are skipped once nothing is left, so later deploys report no change. The old checkout
+(`/home/githubchecks/server`) is not deleted: remove it by hand once its keys and `config.yml` are no longer needed.
+
+⚠️ Do not update that old checkout with `git pull` before the first Ansible deploy: `deployment/server.sh` no longer
+exists, so `github_server.service` would fail on its next restart.
 
 ## Rollback
 
@@ -177,7 +188,8 @@ Results of the last run (ansible-core from Debian trixie, Ruby 3.3.13 built from
 | Rollback                                          | `changed=3`; `current` back to the previous release, units `active`            |
 | Stop, stop again, start                           | `changed=4` → `changed=0` (all `inactive`/`disabled`) → `changed=2`, `active`  |
 | Queues                                            | a job in queue `7` runs; one in an unlisted queue is not taken by any worker   |
-| `netdef_ci_legacy_units: [github_server.service]` | the fake legacy unit ends `inactive` and `disabled`                            |
+| `netdef_ci_legacy_units: [github_server.service]` | the fake legacy unit ends `inactive` and `disabled`, its file removed          |
+| `netdef_ci_legacy_cron_users` (`legacy.yml` alone, same image + `cron`) | only the matching cron entries are removed; a missing user/unit is skipped; second run `changed=0` |
 | `systemd-analyze security` (web unit)             | 3.2 OK                                                                         |
 
 Not exercised: real SSH/`become` (the container uses a `local` connection), the git strategy, real GitHub, Bamboo and

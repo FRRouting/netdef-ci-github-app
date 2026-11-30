@@ -116,14 +116,16 @@ RAILS_ENV=development rackup -o 0.0.0.0 -p 9292 config.ru
 
 ### Production
 
-GitHub Hook is initialized at production mode running the following command:
-`RAILS_ENV=production RACK_ENV=production rackup config.ru -o 0.0.0.0 -p 4667`
+Production (and the shared dev server) are deployed **only** with Ansible: see
+[Deploy with Ansible](doc/general/ansible-deploy.md). The role installs the web service, one Delayed Job worker per
+queue group and the watchdog / pr-sync timers as systemd units, and removes what a manual installation left
+(`github_server.service`, cron entries). Do not start the server by hand on those hosts.
 
 It is important that you have registered an application with GitHub for this tool to work correctly.
 
 ### Development
 
-Just run the command: `rackup -o 0.0.0.0 -p 9292 config.ru`
+On your own machine, run: `rackup -o 0.0.0.0 -p 9292 config.ru` (it also starts 3 Delayed Job workers).
 
 # Testing
 
