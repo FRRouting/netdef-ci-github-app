@@ -108,6 +108,7 @@ describe Github::Build::Summary::PendingJobs do
       allow(Github::Check).to receive(:new).and_return(github)
       allow(SyncPendingJobs).to receive(:delay).and_return(delayed)
       allow(Github::Build::Summary).to receive(:new).and_return(summary)
+      allow(Github::Build::SummaryRefresh).to receive(:schedule)
       allow(SlackBot.instance).to receive(:stage_finished_notification)
       allow(CiJobFetchTopotestFailures).to receive(:delay).and_return(double(update: true))
     end
@@ -134,6 +135,24 @@ describe Github::Build::Summary::PendingJobs do
       expect(delayed).to have_received(:confirm).once
     end
 
+    # CiJobStatus, behind SummaryRefresh, also runs PlanExecution::Finished when this was the last open job.
+    it 'schedules the summary refresh on the pull request queue once the job is saved' do
+      bamboo_results(result('Successful'))
+
+      described_class.confirm_job(job.id, 'Github', 1)
+
+      expect(Github::Build::SummaryRefresh).to have_received(:schedule).with(job).once
+      expect(Github::Build::Summary).not_to have_received(:new)
+    end
+
+    it 'does not schedule the refresh while the result is not final' do
+      bamboo_results(result('Unknown', life_cycle: 'InProgress'))
+
+      described_class.confirm_job(job.id, 'Github', 1)
+
+      expect(Github::Build::SummaryRefresh).not_to have_received(:schedule)
+    end
+
     it 'stops after the last attempt' do
       bamboo_results(result('Unknown', life_cycle: 'InProgress'))
 
@@ -143,16 +162,16 @@ describe Github::Build::Summary::PendingJobs do
       expect(SyncPendingJobs).not_to have_received(:delay)
     end
 
-    context 'when the job was saved as finished but the stage summary failed before' do
+    context 'when the job was saved as finished but scheduling the refresh failed before' do
       before do
         job.update(status: :success)
         allow(BambooCi::Result).to receive(:fetch)
       end
 
-      it 'builds the stage summary again on the retry without reading Bamboo' do
+      it 'schedules the refresh again on the retry without reading Bamboo' do
         described_class.confirm_job(job.id, 'Github', 1)
 
-        expect(Github::Build::Summary).to have_received(:new).with(job, agent: 'Github')
+        expect(Github::Build::SummaryRefresh).to have_received(:schedule).with(job)
         expect(BambooCi::Result).not_to have_received(:fetch)
         expect(SyncPendingJobs).not_to have_received(:delay)
       end
@@ -162,7 +181,7 @@ describe Github::Build::Summary::PendingJobs do
 
         described_class.confirm_job(job.id, 'Github', 1)
 
-        expect(Github::Build::Summary).not_to have_received(:new)
+        expect(Github::Build::SummaryRefresh).not_to have_received(:schedule)
         expect(BambooCi::Result).not_to have_received(:fetch)
       end
     end
