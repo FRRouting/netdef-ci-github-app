@@ -16,4 +16,12 @@ describe PollJobsWithoutWebhook do
 
     expect(Github::Build::JobsWithoutWebhook).to have_received(:poll).with(42)
   end
+
+  it 'delegates the detection to Github::Build::JobsWithoutWebhook' do
+    allow(Github::Build::JobsWithoutWebhook).to receive(:detect)
+
+    described_class.detect(42)
+
+    expect(Github::Build::JobsWithoutWebhook).to have_received(:detect).with(42)
+  end
 end

@@ -35,6 +35,79 @@ describe Github::Build::JobsWithoutWebhook do
     )
   end
 
+  describe '.detect_later' do
+    let(:delayed_detect) { double('delayed PollJobsWithoutWebhook', detect: true) }
+
+    before { allow(PollJobsWithoutWebhook).to receive(:delay).and_return(delayed_detect) }
+
+    it 'enqueues the detection of the execution on the polling queue' do
+      described_class.detect_later(check_suite)
+
+      expect(PollJobsWithoutWebhook).to have_received(:delay).with(queue: described_class::QUEUE)
+      expect(delayed_detect).to have_received(:detect).with(check_suite.id)
+    end
+
+    it 'does not enqueue a second detection while one is waiting' do
+      Delayed::Job.create!(
+        queue: described_class::QUEUE,
+        handler: "--- !ruby/object:Delayed::PerformableMethod\nobject: !ruby/class 'PollJobsWithoutWebhook'\n" \
+                 "method_name: :detect\nargs:\n- #{check_suite.id}\n"
+      )
+
+      described_class.detect_later(check_suite)
+
+      expect(PollJobsWithoutWebhook).not_to have_received(:delay)
+    end
+  end
+
+  describe '.detect' do
+    let(:specs) do
+      {
+        'FRR-PULLREQ3-U2604' => { name: 'Ubuntu 26.04', commands: ['make'] },
+        'FRR-PULLREQ3-BUILD' => { name: 'Build',
+                                  commands: %w[ci/github_checks/in_progress.sh ci/github_checks/complete.sh] }
+      }
+    end
+    let!(:without) { create(:ci_job, stage: stage, check_suite: check_suite, job_ref: 'FRR-PULLREQ3-U2604-25201') }
+    let!(:with) { create(:ci_job, stage: stage, check_suite: check_suite, job_ref: 'FRR-PULLREQ3-BUILD-25201') }
+
+    before do
+      allow(BambooCi::PlanSpecs).to receive(:jobs).with('FRR-PULLREQ3').and_return(specs)
+      allow(described_class).to receive(:schedule)
+    end
+
+    it 'flags the open jobs without the GitHub Check tasks and starts the polling' do
+      described_class.detect(check_suite.id)
+
+      expect(without.reload.webhook).to be(false)
+      expect(with.reload.webhook).to be(true)
+      expect(described_class).to have_received(:schedule).with(check_suite)
+    end
+
+    it 'keeps the hook behaviour when Bamboo does not give the specs' do
+      allow(BambooCi::PlanSpecs).to receive(:jobs).and_return(nil)
+
+      described_class.detect(check_suite.id)
+
+      expect(without.reload.webhook).to be(true)
+    end
+
+    it 'leaves a finished job alone' do
+      without.update(status: :success)
+
+      described_class.detect(check_suite.id)
+
+      expect(without.reload.webhook).to be(true)
+    end
+
+    it 'does nothing for an execution that no longer exists' do
+      described_class.detect(0)
+
+      expect(BambooCi::PlanSpecs).not_to have_received(:jobs)
+      expect(described_class).not_to have_received(:schedule)
+    end
+  end
+
   describe '.schedule' do
     it 'enqueues a poll of the execution on its own queue' do
       job

@@ -15,4 +15,8 @@ class PollJobsWithoutWebhook
   def self.poll(check_suite_id)
     Github::Build::JobsWithoutWebhook.poll(check_suite_id)
   end
+
+  def self.detect(check_suite_id)
+    Github::Build::JobsWithoutWebhook.detect(check_suite_id)
+  end
 end

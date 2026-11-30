@@ -60,9 +60,9 @@ module Github
           stage = job&.stage
           return if stage.nil?
           return refresh_open_stage(job, stage) unless job.queued? or job.in_progress?
-          return SummaryRefresh.schedule(job) if new(Github::Check.new(job.check_suite), agent).sync_job(job)
 
-          schedule_confirm(job, agent, attempt + 1) if attempt < CONFIRM_ATTEMPTS
+          outcome = new(Github::Check.new(job.check_suite), agent).confirm(job)
+          schedule_confirm(job, agent, attempt + 1) if outcome == :pending and attempt < CONFIRM_ATTEMPTS
         end
 
         def self.refresh_open_stage(job, stage)
@@ -84,6 +84,23 @@ module Github
 
         def sync(stage)
           stage.jobs.where(status: %i[queued in_progress]).each { |job| sync_job(job) }
+        end
+
+        # The Bamboo read happens outside the lock and takes time: a hook may have finished the job, or a retry
+        # re-queued it, meanwhile. Both already took care of the job, so the result read is dropped (:superseded).
+        # The status and its summary refresh are saved together, so a failed refresh leaves the job open.
+        # Returns :saved, :pending (Bamboo has no final result yet) or :superseded.
+        def confirm(job)
+          attempt = job.retry.to_i
+          result = BambooCi::Result.fetch(job.job_ref, expand: '')
+
+          job.with_lock(requires_new: true) do
+            next :superseded unless (job.queued? or job.in_progress?) and job.retry.to_i == attempt
+            next :pending unless sync_job(job, result)
+
+            SummaryRefresh.schedule(job)
+            :saved
+          end
         end
 
         # Saves the final result Bamboo gives for the job. Also used by JobsWithoutWebhook with the result it
