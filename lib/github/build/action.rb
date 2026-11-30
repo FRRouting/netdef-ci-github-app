@@ -145,17 +145,14 @@ module Github
 
         logger(Logger::INFO, "create_jobs - #{job.inspect} -> #{stage.inspect}")
 
-        @jobs_created = true
         CiJob.create(check_suite: @check_suite, name: job[:name], job_ref: job[:job_ref], stage: stage)
       end
 
       # Telling which jobs lack the webhook reads the plan's Bamboo Specs, which can take seconds, and this runs
-      # inside the GitHub webhook: new jobs are checked in a Delayed Job. A resumed setup whose jobs all exist
-      # does not read the plan again and only restarts the polling of the jobs already known.
+      # inside the GitHub webhook: the jobs are checked in a Delayed Job, which then starts the polling. A resumed
+      # setup detects again: an earlier attempt may have saved every job and failed before queuing the detection.
       def start_jobs_without_webhook
-        return Github::Build::JobsWithoutWebhook.detect_later(@check_suite) if @jobs_created
-
-        Github::Build::JobsWithoutWebhook.schedule(@check_suite)
+        Github::Build::JobsWithoutWebhook.detect_later(@check_suite)
       end
 
       ##

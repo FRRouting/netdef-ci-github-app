@@ -92,12 +92,13 @@ describe Github::Build::JobsWithoutWebhook do
       expect(without.reload.webhook).to be(true)
     end
 
-    it 'leaves a finished job alone' do
+    # A partial retry re-opens it with the flag it has: it must already say webhook: false to be polled then.
+    it 'also flags a job that finished before the detection ran' do
       without.update(status: :success)
 
       described_class.detect(check_suite.id)
 
-      expect(without.reload.webhook).to be(true)
+      expect(without.reload.webhook).to be(false)
     end
 
     it 'does nothing for an execution that no longer exists' do

@@ -42,13 +42,14 @@ module Github
       end
 
       # Jobs are created with webhook: true, so until this runs (or if Bamboo does not give the specs) they keep
-      # the hook behaviour. Only open jobs are checked: a finished one has nothing left to poll.
+      # the hook behaviour. Finished jobs are checked too: the watchdog may close one before this runs, and a
+      # partial retry re-opens it with the flag it has, so it must already say webhook: false to be polled.
       def self.detect(check_suite_id)
         check_suite = CheckSuite.find_by(id: check_suite_id)
         return if check_suite.nil?
 
         detector = WebhookDetector.new(check_suite)
-        check_suite.ci_jobs.where(webhook: true, status: %i[queued in_progress]).find_each do |job|
+        check_suite.ci_jobs.where(webhook: true).find_each do |job|
           job.update(webhook: false) unless detector.webhook?(name: job.name, job_ref: job.job_ref)
         end
 

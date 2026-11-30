@@ -339,12 +339,13 @@ describe Github::Build::Action do
       expect(Github::Build::JobsWithoutWebhook).not_to have_received(:schedule)
     end
 
-    it 'only restarts the polling when a resumed setup creates no job' do
+    # An earlier attempt may have saved every job and failed before queuing the detection.
+    it 'detects again when a resumed setup creates no job' do
       action.create_summary
       described_class.new(check_suite, fake_github_check, jobs, 'Tato').create_summary(resume: true)
 
-      expect(Github::Build::JobsWithoutWebhook).to have_received(:detect_later).once
-      expect(Github::Build::JobsWithoutWebhook).to have_received(:schedule).with(check_suite).once
+      expect(Github::Build::JobsWithoutWebhook).to have_received(:detect_later).with(check_suite).twice
+      expect(Github::Build::JobsWithoutWebhook).not_to have_received(:schedule)
     end
   end
 end

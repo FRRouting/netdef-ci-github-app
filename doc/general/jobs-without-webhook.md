@@ -93,8 +93,10 @@ Rules:
   job is not in them, the job keeps the webhook behaviour. This is the same behaviour as before the feature.
 - **Detection outside the GitHub webhook.** `Build::Action` runs while GitHub waits for the webhook answer (10 s
   limit), and the specs export can be slow. The jobs are created with `webhook: true` and a Delayed Job
-  (`detect`, same queue) reads the specs, flags the open jobs that lack the scripts and starts the polling. Until it
-  runs, the jobs keep the hook behaviour. A resumed setup that creates no job does not read the specs again.
+  (`detect`, same queue) reads the specs, flags the jobs that lack the scripts and starts the polling. Until it
+  runs, the jobs keep the hook behaviour. Finished jobs are flagged too, since a partial retry re-opens them with the
+  flag they have. A resumed setup and a partial retry (`Github::Retry::Base`) queue the detection again: the setup
+  may have failed after saving the jobs but before queuing it, and a job may have finished before it ran.
 - **One pending poll per execution.** `JobsWithoutWebhook.schedule` checks `DelayedJobLookup` first and does not
   count the poll that is running (it is still in `delayed_jobs`, locked).
 - **Same path as a hook.** A status change schedules `CiJobStatus` through `Github::Build::SummaryRefresh`, as
