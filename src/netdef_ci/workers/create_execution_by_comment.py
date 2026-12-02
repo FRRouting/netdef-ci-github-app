@@ -17,7 +17,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from netdef_ci import container
+from netdef_ci.github.re_run import failure_notice
 from netdef_ci.github.re_run.base import RerunBase
+from netdef_ci.helpers import metrics
 from netdef_ci.helpers.db import session_scope
 from netdef_ci.helpers.logs import Log
 from netdef_ci.helpers.payload import dig
@@ -51,17 +53,34 @@ class CreateExecutionByComment(RerunBase):
         plan = session.get(Plan, plan_id)
         if plan is None:
             instance.finish_reaction(started=False)
+            failure_notice.notify(pull_request, None, "Plan not found", instance.log)
             return 422, "Plan not found"
+        plan_name = plan.name
         try:
             with pull_request_lock(pull_request_id):
-                return instance.execute(plan)
-        finally:
-            instance.finish_reaction(started=False)  # no-op when the outcome was already reported
+                status = instance.execute(plan)
+        except Exception as error:
+            status = instance.crashed(error)
+        instance.finish_reaction(started=False)  # no-op when the outcome was already reported
+        if status[0] != 201:
+            failure_notice.notify(pull_request, plan_name, status[1], instance.log)
+        return status
 
     pull_request: PullRequest
     old_check_suite: CheckSuite | None = None
     rocket_reaction_id: int | None = None
     reaction_finished = False
+    plan_started = False
+
+    def crashed(self, error: Exception) -> Response:
+        """Once the Bamboo plan started, an error must not be reported as a failed rerun (the build runs and the
+        GitHub setup has its own retry). Before that, the job is not retried: the comment gets its thumbs-down and a
+        note asking the user to comment `ci:rerun` again, which a retry minutes later would contradict."""
+        self.session.rollback()
+        self.log.error("Rerun failed: %s: %s", type(error).__name__, error)
+        if self.plan_started:
+            return 201, "Starting re-run (GitHub setup failed)"
+        return 500, "internal error"
 
     def finish_reaction(self, *, started: bool) -> None:
         """Replace the rocket added on receipt by +1 (Bamboo plan submitted) or -1 (not started). Reaction errors are
@@ -78,8 +97,14 @@ class CreateExecutionByComment(RerunBase):
                 github.delete_comment_reaction(self.repo, comment_id, self.rocket_reaction_id)
             except Exception as error:  # e.g. already removed by the job of another plan
                 self.log.info("Could not remove rocket reaction from comment %s: %s", comment_id, error)
+        repo = self.repo
         try:
-            (github.comment_reaction_thumb_up if started else github.comment_reaction_thumb_down)(self.repo, comment_id)
+            if started:
+                github.comment_reaction_thumb_up(repo, comment_id)
+            else:
+                metrics.track_github_notice(
+                    "rerun_failure_reaction", lambda: github.comment_reaction_thumb_down(repo, comment_id)
+                )
         except Exception as error:
             self.log.warning("Could not add reaction to comment %s: %s", comment_id, error)
 
@@ -102,7 +127,8 @@ class CreateExecutionByComment(RerunBase):
         self.session.commit()
         self.stop_previous_execution(plan)
         status = self.start_new_execution(check_suite, plan)
-        self.finish_reaction(started=status == 200)
+        self.plan_started = status == 200
+        self.finish_reaction(started=self.plan_started)
         if status != 200:  # no Bamboo execution exists: do not create stages/check runs for it
             return (status, "Failed to create CI Plan")
         self.ci_jobs(check_suite, plan)

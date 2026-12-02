@@ -12,44 +12,42 @@ from __future__ import annotations
 
 from sqlalchemy.orm import Session
 
-from netdef_ci.github.topotest_failures.retrieve_error import retrieve_failures
+from netdef_ci.github.topotest_failures.retrieve_error import retrieve_failures, schedule_fetch
 from netdef_ci.helpers.db import session_scope
-from netdef_ci.jobs import queue as jobs_queue
 from netdef_ci.jobs.registry import job_handler
 from netdef_ci.models import CiJob, TopotestFailure
 
+MAX_FETCHES = 3
 
-def fetch_topotest_failures(session: Session, ci_job_id: int, count: int) -> None:
+
+def fetch_topotest_failures(session: Session, ci_job_id: int, count: int, attempt: int | None = None) -> None:
+    """`attempt` is the CiJob retry that failed, taken when the fetch was scheduled (jobs enqueued before it was
+    passed fall back to the current one). Bamboo only keeps the latest result of a job_ref: once a ci:retry started
+    another attempt it would return that attempt's failures, so a stale fetch stores nothing (checked again after the
+    read, as the retry may start meanwhile)."""
     job = session.get(CiJob, ci_job_id)
     if job is None:
         raise LookupError(f"CiJob {ci_job_id} not found")
+    attempt = (job.retry or 0) if attempt is None else attempt
+    if _stale(session, job, attempt):
+        return
     failures = retrieve_failures(job)
-    if count > 3:
+    if _stale(session, job, attempt) or count > MAX_FETCHES:
         return
     if not failures:
-        count += 1
-        jobs_queue.enqueue(
-            session,
-            "fetch_topotest_failures",
-            [job.id, count],
-            queue="fetch_topotest_failures",
-            delay_seconds=5 * count * 60,
-        )
+        schedule_fetch(session, job, count + 1, attempt=attempt)
+        session.commit()
         return
-    for failure in failures:
-        session.add(
-            TopotestFailure(
-                ci_job_id=job.id,
-                test_suite=failure["suite"] or "",
-                test_case=failure["case"] or "",
-                message=failure["message"],
-                execution_time=failure["execution_time"],
-            )
-        )
+    TopotestFailure.replace_for(session, job, failures, attempt=attempt)
     session.commit()
 
 
+def _stale(session: Session, job: CiJob, attempt: int) -> bool:
+    session.refresh(job, ["retry"])
+    return (job.retry or 0) != attempt
+
+
 @job_handler("fetch_topotest_failures")
-def fetch_topotest_failures_job(ci_job_id: int, count: int) -> None:
+def fetch_topotest_failures_job(ci_job_id: int, count: int, attempt: int | None = None) -> None:
     with session_scope() as session:
-        fetch_topotest_failures(session, ci_job_id, count)
+        fetch_topotest_failures(session, ci_job_id, count, attempt)

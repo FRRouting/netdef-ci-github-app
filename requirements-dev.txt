@@ -18,3 +18,4 @@ pytest-cov==7.1.0
 respx==0.23.1
 ruff==0.17.2
 truststore==0.10.5
+types-PyYAML==6.0.12.20261122

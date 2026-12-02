@@ -35,6 +35,31 @@ from netdef_ci.workers import loader_workers as _loader_workers  # noqa: F401  (
 log = Log("github_app")
 STARTED = time.time()
 
+# Metric labels come from bounded sets (route patterns, known methods and GitHub events, else "other"), so scanners
+# and forged headers cannot create new series (port of the Ruby RequestMetrics middleware).
+OTHER = "other"
+UNMATCHED = "unmatched"
+WEBHOOK_ROUTE = "/*"
+HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
+GITHUB_EVENTS = frozenset({"ping", "pull_request", "check_run", "check_suite", "installation", "issue_comment"})
+
+
+def route_label(request: Request) -> str:
+    path = getattr(request.scope.get("route"), "path", None)
+    if path is None:
+        return UNMATCHED
+    return WEBHOOK_ROUTE if path == "/{full_path:path}" else str(path)
+
+
+def method_label(method: str) -> str:
+    method = method.upper()
+    return method if method in HTTP_METHODS else OTHER
+
+
+def event_label(event: str) -> str:
+    event = event.lower()
+    return event if event in GITHUB_EVENTS else OTHER
+
 
 def _text(status: int, body: str, media_type: str = "text/plain") -> Response:
     if status in (204, 304):  # Rack drops the body of these statuses
@@ -105,15 +130,15 @@ def create_app(*, init_database: bool = True) -> FastAPI:
             raise
         finally:
             metrics.web_request_in_flight(-1)
-        route = request.scope.get("route")
-        path = "/*" if getattr(route, "path", "") == "/{full_path:path}" else getattr(route, "path", "unmatched")
-        metrics.HTTP_REQUESTS.labels(method=request.method, path=path, status=str(response.status_code)).inc()
+        path = route_label(request)
+        method = method_label(request.method)
+        metrics.HTTP_REQUESTS.labels(method=method, path=path, status=str(response.status_code)).inc()
         metrics.HTTP_REQUEST_DURATION.labels(path=path).observe(time.monotonic() - start)
-        metrics.HTTP_SERVER_REQUESTS.labels(code=str(response.status_code), method=request.method, path=path).inc()
-        metrics.HTTP_SERVER_DURATION.labels(method=request.method, path=path).observe(time.monotonic() - start)
-        if event:
+        metrics.HTTP_SERVER_REQUESTS.labels(code=str(response.status_code), method=method, path=path).inc()
+        metrics.HTTP_SERVER_DURATION.labels(method=method, path=path).observe(time.monotonic() - start)
+        if event and path == WEBHOOK_ROUTE and request.method == "POST":  # only the webhook route counts as an event
             result = "processed" if response.status_code < 400 else "error"
-            metrics.GITHUB_WEBHOOK_EVENTS.labels(event=event, result=result).inc()
+            metrics.GITHUB_WEBHOOK_EVENTS.labels(event=event_label(event), result=result).inc()
         return response
 
     def guarded(handler: Callable[[Request], Any]) -> Callable[[Request], Any]:
@@ -123,11 +148,8 @@ def create_app(*, init_database: bool = True) -> FastAPI:
             try:
                 return await handler(request)  # type: ignore[no-any-return]
             except Exception as error:
-                first = [p for p in request.url.path.split("/") if p]
                 metrics.HTTP_SERVER_EXCEPTIONS.labels(exception=type(error).__name__).inc()
-                metrics.APP_EXCEPTIONS.labels(
-                    **{"class": type(error).__name__, "handler": first[0] if first else "root"}
-                ).inc()
+                metrics.APP_EXCEPTIONS.labels(**{"class": type(error).__name__, "handler": route_label(request)}).inc()
                 log.error("Unhandled %s on %s: %s", type(error).__name__, request.url.path, error)
                 return _json_error()
 

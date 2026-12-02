@@ -28,23 +28,19 @@ WINDOW_START_HOURS = 24
 WINDOW_END_HOURS = 2
 
 
-def bamboo_finished(status: dict[str, Any] | None) -> bool:
-    if not status:
-        return True
-    if "message" in status and "finished" not in status:
-        return True
-    if str(status.get("currentStage") or "").lower() == "final":
-        return True
-    try:
-        return float((status.get("progress") or {}).get("percentageCompleted") or 0) >= 2.0
-    except (TypeError, ValueError):
-        return False
-
-
 def classify(status: dict[str, Any] | None) -> str:
-    if not status:
+    """Bamboo answers `/result/status` with 200 while the build runs and 404 once it is no longer building. Any other
+    answer (401/403 credentials, 5xx, timeout) says nothing about the build: it is only reported, never synced. The
+    progress probe and the current stage are not used: a build past twice its average duration, or in its Final
+    stage, is still running."""
+    if not isinstance(status, dict):
         return "unreachable"
-    return "stale" if bamboo_finished(status) else "ok_running"
+    code = status.get("http-status")
+    if code == 200:
+        return "ok_running"
+    if code == 404:
+        return "stale"
+    return "unreachable"
 
 
 def pr_bamboo_sync(session: Session, out: Any = print) -> dict[str, list[dict[str, Any]]]:
@@ -113,7 +109,8 @@ def pr_bamboo_sync(session: Session, out: Any = print) -> dict[str, list[dict[st
     for item in grouped["stale"]:
         out(f"  => PR #{item['pr_id']} ({item['repository']}) {item['bamboo_ref']}")
         try:
-            Finished(session, {"bamboo_ref": item["bamboo_ref"], "hanged": True}).finished()
+            # Not forced as hanged: Finished reads Bamboo again and keeps the execution open if it still runs.
+            Finished(session, {"bamboo_ref": item["bamboo_ref"]}).finished()
         except Exception as error:
             session.rollback()
             log.error("Sync failed for %s: %s", item["bamboo_ref"], error)

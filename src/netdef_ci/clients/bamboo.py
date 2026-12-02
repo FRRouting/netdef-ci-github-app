@@ -40,6 +40,11 @@ class _RefuseCookies(DefaultCookiePolicy):
         return False
 
 
+def restart_accepted(response: httpx.Response | None) -> bool:
+    """Bamboo restarted the execution (BambooCi::Retry.restart!): no answer or an HTTP error means it did not."""
+    return response is not None and response.is_success
+
+
 def _stop_accepted(response: httpx.Response) -> bool:
     """A stop answers with a redirect to the build result; one to the login page means nothing was stopped."""
     location = response.headers.get("Location") or ""
@@ -81,8 +86,10 @@ class BambooClient:
         headers = dict(kwargs.pop("headers", {}))
         return self._client.request(method, url, auth=self._auth, headers=headers, **kwargs)  # type: ignore[arg-type]
 
-    def get_json(self, url: str, params: dict[str, str] | None = None) -> JsonDict | None:
-        """GET returning parsed JSON, or None on any failure (network, non-JSON body)."""
+    def get_json(self, url: str, params: dict[str, str] | None = None, *, with_status: bool = False) -> JsonDict | None:
+        """GET returning parsed JSON, or None on any failure (network, non-JSON body). `with_status` adds the HTTP
+        status as `http-status`: Bamboo's error bodies do not always carry their own `status-code`, and a refused
+        credential (401/403) must not be read as a missing (stopped) build."""
         try:
             response = self._send("GET", url, params=params, headers={"Accept": "application/json"})
         except Exception as error:
@@ -97,7 +104,9 @@ class BambooClient:
         if response.status_code >= 400 and response.status_code != 404:
             # 404 is routine (a finished or removed result); anything else is a refusal worth seeing in the log.
             self.log.warning("HTTP GET %s returned HTTP %s: %s", url, response.status_code, response_summary(response))
-        return data if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            return None
+        return {**data, "http-status": response.status_code} if with_status else data
 
     def _write(
         self, method: str, url: str, body: str | None = None, params: dict[str, str] | None = None
@@ -126,7 +135,46 @@ class BambooClient:
         )
 
     def build_status(self, ref: str) -> JsonDict | None:
-        return self.get_json(f"/rest/api/latest/result/status/{ref}")
+        """`/result/status` with its `http-status`: 200 while the build runs, 404 once it is no longer building."""
+        return self.get_json(f"/rest/api/latest/result/status/{ref}", with_status=True)
+
+    def plan_specs(self, plan_key: str) -> str | None:
+        """Bamboo Specs (YAML) of a plan, or None when Bamboo does not export them; needs the VIEW_CONFIGURATION
+        permission on the plan. Bamboo answers either JSON (`{"spec": {"code": "<yaml>"}}`) or the YAML itself."""
+
+        def call() -> str | None:
+            try:
+                response = self._send(
+                    "GET",
+                    f"/rest/api/latest/plan/{plan_key}/specs",
+                    params={"format": "YAML"},
+                    headers={"Accept": "application/json"},
+                )
+            except Exception as error:
+                self.log.error("Bamboo Specs of %s failed (%s: %s)", plan_key, type(error).__name__, error)
+                return None
+            if not response.is_success or not response.text.strip():
+                self.log.warning(
+                    "Bamboo did not export the Specs of %s: HTTP %s %s",
+                    plan_key,
+                    response.status_code,
+                    response_summary(response),
+                )
+                return None
+            try:
+                data = response.json()
+            except ValueError:
+                return response.text
+            spec = data.get("spec") if isinstance(data, dict) else None
+            code = (spec.get("code") if isinstance(spec, dict) else None) or (
+                data.get("code") if isinstance(data, dict) else None
+            )
+            if not isinstance(code, str):
+                self.log.warning("Bamboo did not export the Specs of %s: %s", plan_key, response_summary(response))
+                return None
+            return code
+
+        return metrics.track_bamboo("fetch_plan_specs", call)
 
     def submit_pr_to_ci(self, check_suite: Any, plan: Any, ci_variables: list[dict[str, str]]) -> httpx.Response | None:
         pr = check_suite.pull_request
@@ -175,6 +223,7 @@ class BambooClient:
         return self.get_json(f"/rest/api/latest/result/{job_key}", {"expand": expand})
 
     def restart(self, plan_key: str | None) -> httpx.Response | None:
+        """Restart the failed jobs of an execution; callers check `restart_accepted` on the answer."""
         return metrics.track_bamboo(
             "retry_plan",
             lambda: self._write("PUT", f"/rest/api/latest/queue/{plan_key}", params={"executeAllStages": "true"}),
@@ -288,17 +337,24 @@ class BambooClient:
         comment = f"This execution was cancelled due to a new commit or `ci:rerun` ({new_url})"
         self.add_comment_to_ci(check_suite.bamboo_ci_ref, comment)
 
-    def download(self, url: str) -> str | None:
+    def download(self, url: str) -> httpx.Response | None:
         try:
-            return self._send("GET", url).text
+            return self._send("GET", url)
         except Exception as error:
             self.log.error("Download failed (%s: %s) for %s", type(error).__name__, error, url)
             return None
 
     def build_log(self, url: str) -> str:
-        """Last 10 lines of a build log; up to 4 attempts, 5 s apart (BambooCi::Download.build_log)."""
+        """Last 10 lines of a build log; up to 4 attempts, 5 s apart (BambooCi::Download.build_log). A refused or
+        missing log (401/403/404, a login redirect) is not retried: it will not change, and its HTML is not a log."""
         for attempt in range(4):
-            body = self.download(url)
+            response = self.download(url)
+            if response is not None and not response.is_success:
+                self.log.warning(
+                    "Build log %s not downloaded: HTTP %s %s", url, response.status_code, response_summary(response)
+                )
+                return ""
+            body = response.text if response is not None else ""
             if body:
                 return "\n".join(body.split("\n")[-10:])
             if attempt < 3:

@@ -17,9 +17,10 @@ from sqlalchemy.orm import Session
 
 from netdef_ci import container
 from netdef_ci.enums import Status
-from netdef_ci.helpers.config import get_settings
+from netdef_ci.github.build import summary_refresh
+from netdef_ci.github.build.pending_jobs import confirm_later
+from netdef_ci.github.topotest_failures.retrieve_error import schedule_fetch
 from netdef_ci.helpers.logs import Log
-from netdef_ci.jobs import queue as jobs_queue
 from netdef_ci.models import CiJob, TopotestFailure
 
 Response = tuple[int, str]
@@ -28,7 +29,8 @@ Response = tuple[int, str]
 class UpdateStatus:
     def __init__(self, session: Session, payload: dict[str, Any]) -> None:
         self.session = session
-        self.status = payload.get("status")
+        # Bamboo's callback reports a failed job as "failed".
+        self.status = "failure" if payload.get("status") == "failed" else payload.get("status")
         self.reference = payload.get("bamboo_ref") or "invalid_reference"
         self.job: CiJob | None = None
         if payload.get("bamboo_ref"):
@@ -50,7 +52,7 @@ class UpdateStatus:
             self.log.error("CI JOB not found: '%s'", self.reference)
             return 404, "CI JOB not found"
         if self.job.state == Status.QUEUED and self.status != "in_progress" and self.job.name != "Checkout Code":
-            return 304, "Not Modified"
+            return self._queued_job_update()
         if self.job.state == Status.IN_PROGRESS and self.status not in ("success", "failure"):
             return 304, "Not Modified"
         github = container.github(self.job.check_suite)
@@ -72,10 +74,7 @@ class UpdateStatus:
                 self._failure(github)
                 job.update_execution_time(commit=False)
                 job.summary = self.summary
-            check_suite = job.check_suite
-            assert check_suite is not None and check_suite.pull_request is not None
-            if check_suite.pull_request.current_execution(check_suite):
-                self._insert_new_job()
+            self._insert_new_job()
             self.session.commit()
             return 200, "Success"
         except Exception as error:
@@ -83,44 +82,31 @@ class UpdateStatus:
             self.log.error("%s %s", type(error).__name__, error)
             return 500, "Internal Server Error"
 
+    def _queued_job_update(self) -> Response:
+        """A queued job reporting its end lost its in_progress callback and would stay queued until the plan
+        finishes. The callback alone cannot finish it (a late one of the attempt a ci:retry re-queued arrives the same
+        way): `pending_jobs` reads the result from Bamboo and only takes one that finished after the re-queue."""
+        job = self.job
+        assert job is not None
+        if job.stage_id is None or self.status not in ("success", "failure"):
+            return 304, "Not Modified"
+        self.log.warning("Job %s reported %s while queued: confirming with Bamboo", self.reference, self.status)
+        confirm_later(self.session, job, "Github")
+        self.session.commit()
+        return 202, "Accepted"
+
     def _failure(self, github: Any) -> None:
         job = self.job
         assert job is not None
         job.failure(github, commit=False)
         if isinstance(self.failures, list) and self.failures:
-            for failure in self.failures:
-                self.session.add(
-                    TopotestFailure(
-                        ci_job_id=job.id,
-                        test_suite=failure.get("suite"),
-                        test_case=failure.get("case"),
-                        message=failure.get("message"),
-                        execution_time=int(failure.get("execution_time") or 0),
-                    )
-                )
+            # A redelivered callback replaces the failures of the same attempt instead of adding them again.
+            TopotestFailure.replace_for(self.session, job, self.failures)
             return
-        jobs_queue.enqueue(
-            self.session,
-            "fetch_topotest_failures",
-            [job.id, 1],
-            queue="fetch_topotest_failures",
-            delay_seconds=300,
-            commit=False,
-        )
+        schedule_fetch(self.session, job)
 
     def _insert_new_job(self) -> None:
         job = self.job
-        assert job is not None and job.check_suite is not None and job.check_suite.pull_request is not None
-        queue = job.check_suite.pull_request.github_pr_id % 10
-        ref = job.check_suite.bamboo_ci_ref or ""
-        self.log.info("Inserting new job for queue %s to update job %s (%s)", queue, job.id, ref)
+        assert job is not None
         # Debounce: only the last callback within STATUS_DEBOUNCE_SECONDS rebuilds the stage summary.
-        jobs_queue.replace_pending(
-            self.session,
-            "ci_job_status",
-            ref,
-            [ref, job.id],
-            queue=queue,
-            delay_seconds=get_settings().status_debounce_seconds,
-            commit=False,
-        )
+        summary_refresh.schedule(self.session, job)

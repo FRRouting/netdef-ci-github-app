@@ -130,7 +130,10 @@ def test_update_status_routes_by_status(api, session) -> None:
     started = api.status({"status": "in_progress", "bamboo_ref": w.build_job.job_ref})
     assert (started.status_code, started.text) == (200, "Success")
     assert started.headers["content-type"].startswith("application/json")
-    ignored = api.status({"status": "success", "bamboo_ref": w.tests_job.job_ref})
+    # A queued job that reports its end lost its in_progress callback: Bamboo is asked for the result instead.
+    confirmed = api.status({"status": "success", "bamboo_ref": w.tests_job.job_ref})
+    assert (confirmed.status_code, confirmed.text) == (202, "Accepted")
+    ignored = api.status({"status": "in_progress", "bamboo_ref": w.build_job.job_ref})
     assert ignored.status_code == 304 and ignored.content == b""
     assert api.status({"status": "success", "bamboo_ref": "NOPE"}).text == "CI JOB not found"
 
@@ -166,7 +169,21 @@ def test_unexpected_errors_are_500_json_without_details(api, monkeypatch) -> Non
     response = api.status({"status": "success", "bamboo_ref": "X"})
     assert response.status_code == 500 and response.json() == {"error": "Internal Server Error"}
     metrics = api.http.get("/metrics", headers=api.basic("metrics", "metricspass")).text
-    assert 'app_exceptions_total{class="RuntimeError",handler="update"}' in metrics
+    assert 'app_exceptions_total{class="RuntimeError",handler="/update/status"}' in metrics
+
+
+def test_request_metric_labels_are_bounded(api) -> None:
+    from netdef_ci.helpers import metrics as app_metrics
+
+    events = app_metrics.GITHUB_WEBHOOK_EVENTS.labels(event="pull_request", result="processed")
+    before = events._value.get()
+    api.http.request("PROPFIND", "/ping")
+    api.http.get("/ping", headers={"X-GitHub-Event": "pull_request"})  # not the webhook route: no event
+    assert events._value.get() == before
+    api.http.post("/", content=b"{}", headers={"X-GitHub-Event": "forged-" + "x" * 40})
+    metrics = api.http.get("/metrics", headers=api.basic("metrics", "metricspass")).text
+    assert 'method="other"' in metrics and "PROPFIND" not in metrics
+    assert "forged-" not in metrics and 'event="other"' in metrics
 
 
 def test_invalid_json_after_authentication_is_400(api) -> None:

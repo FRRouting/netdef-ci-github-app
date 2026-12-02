@@ -7,3 +7,4 @@ httpx
 pyjwt[crypto]
 pydantic-settings
 prometheus-client
+pyyaml

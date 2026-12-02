@@ -115,6 +115,8 @@ class Settings(BaseSettings):
     ci_command_cooldown_seconds: int = Field(60, alias="CI_COMMAND_COOLDOWN_SECONDS", ge=0)
     running_plan_wait_seconds: int = Field(60, alias="RUNNING_PLAN_WAIT_SECONDS", ge=0)
     running_plan_poll_seconds: float = Field(3.0, alias="RUNNING_PLAN_POLL_SECONDS", gt=0)
+    # Interval between two Bamboo reads of the CI jobs that never call /update/status (jobs without webhook).
+    jobs_without_webhook_poll_seconds: int = Field(120, alias="JOBS_WITHOUT_WEBHOOK_POLL_SECONDS", ge=10)
     timeout_check_minutes: int = Field(10, alias="TIMEOUT_CHECK_MINUTES", ge=1)
     timeout_hang_hours: int = Field(2, alias="TIMEOUT_HANG_HOURS", ge=1)
     # The watch dog only reconciles suites created within this window; older ones need `single-sync`.

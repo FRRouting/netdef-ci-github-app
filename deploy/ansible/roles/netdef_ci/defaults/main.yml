@@ -64,6 +64,12 @@ netdef_ci_job_workers:
   - {name: retry-1, queues: "retry_execution_1"}
   - {name: timeout, queues: "timeout_execution"}
   - {name: topotest, queues: "fetch_topotest_failures"}
+  # Bamboo reads of jobs without webhook (detection from the Bamboo Specs, then one poll per execution every
+  # JOBS_WITHOUT_WEBHOOK_POLL_SECONDS), confirmations of results whose in_progress callback was lost, and the GitHub
+  # side of a ci:retry that Bamboo did not restart.
+  - {name: poll-jobs-without-webhook, queues: "poll_jobs_without_webhook"}
+  - {name: sync-pending-jobs, queues: "sync_pending_jobs"}
+  - {name: revert-retry-check, queues: "revert_retry_check"}
 # Periodic tasks (systemd timers). Choose the calendar that fits your reconciliation needs.
 netdef_ci_timers:
   watchdog: {enabled: true, on_calendar: "*:0/15"}

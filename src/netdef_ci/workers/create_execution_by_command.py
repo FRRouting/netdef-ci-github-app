@@ -45,8 +45,7 @@ class CreateExecutionByCommand(RerunBase):
     def execute(self, plan: Plan, old_suite: CheckSuite) -> Response | None:
         self.github = container.github(old_suite)
         self.stop_previous_execution(plan)
-        check_suite = self.copy_check_suite(old_suite)
-        # This suite is not linked to `plan` (plan_id stays NULL).
+        check_suite = self.copy_check_suite(old_suite, plan=plan)
         status = self.start_new_execution(check_suite, plan)
         if status != 200:  # no Bamboo execution exists: do not create stages/check runs for it
             return (status, "Failed to create CI Plan")

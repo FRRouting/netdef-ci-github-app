@@ -114,13 +114,15 @@ def test_unreachable_bamboo_is_418(session, ready, bamboo) -> None:
     assert CreateExecutionByPlan.run(session, pr.id, payloads.pull_request(), plan.id)[0] == 418
 
 
-def test_empty_running_plan_is_422(session, ready, bamboo) -> None:
+def test_empty_running_plan_defers_the_github_setup(session, ready, bamboo) -> None:
     pr, plan = ready
     bamboo.default_jobs = []
     assert CreateExecutionByPlan.run(session, pr.id, payloads.pull_request(), plan.id) == (
-        422,
-        "Failed to fetch RunningPlan",
+        202,
+        "GitHub checks setup scheduled",
     )
+    job = session.scalars(select(Job).where(Job.handler == "setup_github_checks")).one()
+    assert job.args[0] == session.scalars(select(CheckSuite)).one().id
 
 
 def test_missing_plan_and_invalid_payload(session, ready) -> None:
@@ -139,6 +141,31 @@ def test_multi_plan_names_stages_per_plan(session, ready, monkeypatch, settings)
     names = [s.name for s in session.scalars(select(Stage).order_by(Stage.id))]
     assert names == ["Build - plan-a", "Tests - plan-a"]
     assert other
+
+
+def test_multi_plan_counts_the_plans_of_the_repository(session, ready, monkeypatch, settings) -> None:
+    pr, plan = ready
+    f.plan(session, name="plan-b", bamboo="PROJ-B")  # moved to another pull request of the same repository
+    monkeypatch.setattr(settings, "multi_plan", True)
+    CreateExecutionByPlan.run(session, pr.id, payloads.pull_request(), plan.id)
+    names = [s.name for s in session.scalars(select(Stage).order_by(Stage.id))]
+    assert names == ["Build - plan-a", "Tests - plan-a"]
+
+
+def test_suffixed_checks_of_every_plan_are_not_skipped(session, ready, github, settings) -> None:
+    from netdef_ci.github.build.skip_old_tests import SkipOldTests
+
+    pr, plan = ready
+    f.plan(session, name="plan-b", bamboo="PROJ-B")
+    app = {"name": settings.github_app_name}
+    runs = [
+        {"id": 1, "name": "[CI] Tests - plan-b", "app": app},
+        {"id": 2, "name": "[CI] Build", "app": app},
+        {"id": 3, "name": "[CI] Removed - plan-a", "app": app},
+    ]
+    github.check_runs_for_ref = lambda *_a, **_k: {"check_runs": runs}
+    SkipOldTests(f.check_suite(session, pr, plan)).skip_old_tests()
+    assert [args[0] for args in github.calls_named("skipped")] == [3]
 
 
 def test_start_in_progress_stage_is_announced_immediately(session, clients, bamboo, github) -> None:
@@ -426,14 +453,19 @@ def test_rerun_marks_jobs_removed_from_the_plan_as_skipped_in_old_suites(session
 
 
 # ---------------------------------------------------------------------------- check_suite re-request
-def test_rerun_command_copies_the_suite_without_linking_the_plan(session, ready, bamboo) -> None:
+def test_rerun_command_copies_the_suite_linked_to_the_plan(session, ready, bamboo) -> None:
     w = f.World(session, statuses=(Status.IN_PROGRESS, Status.QUEUED))
     status = CreateExecutionByCommand.run(
         session, w.plan.id, w.suite.id, payloads.check_suite(w.suite.commit_sha_ref, number=w.pr.github_pr_id)
     )
     assert status[0] == 200
     new = session.scalars(select(CheckSuite).order_by(CheckSuite.id.desc())).first()
-    assert new.id != w.suite.id and new.commit_sha_ref == w.suite.commit_sha_ref and new.re_run and new.plan_id is None
+    assert (
+        new.id != w.suite.id
+        and new.commit_sha_ref == w.suite.commit_sha_ref
+        and new.re_run
+        and new.plan_id == w.plan.id
+    )
     assert new.bamboo_ci_ref == "PROJ-PLAN-1" and new.cancelled_previous_check_suite_id == w.suite.id
     assert "PROJ-PLAN-77" in bamboo.stopped
     assert session.scalars(select(AuditRetry)).one().retry_type == "full"
@@ -476,14 +508,38 @@ def test_rerun_swaps_rocket_for_thumbs_down_when_nothing_was_started(
     bamboo.submit_status, bamboo.submit_text = 404, "Plan not found"
     rerun_with_rocket(session, w, github, plan_id=999_999 if unknown_plan else None)
     assert github.reactions == [("org/repo", 99, "-1")]
+    [(_pr, comment, _repo)] = github.calls_named("add_comment")
+    assert ("(Plan not found)" if unknown_plan else "(Failed to create CI Plan)") in comment
 
 
 def test_rerun_reports_thumbs_down_when_the_job_crashes(session, ready, bamboo, github) -> None:
     w = f.World(session)
     github.commits = [[{"sha": "c" * 40}]]
     bamboo.submit_pr_to_ci = lambda *_a: (_ for _ in ()).throw(RuntimeError("boom"))
-    with pytest.raises(RuntimeError):
-        rerun_with_rocket(session, w, github)
+    assert rerun_with_rocket(session, w, github) == (500, "internal error")
+    assert github.reactions == [("org/repo", 99, "-1")]
+    [(pr_id, comment, repo)] = github.calls_named("add_comment")
+    assert pr_id == w.pr.github_pr_id and repo == w.pr.repository
+    assert "could not start the CI for plan" in comment and "(internal error)" in comment
+
+
+def test_rerun_error_after_the_plan_started_is_not_reported_as_a_failure(
+    session, ready, bamboo, github, monkeypatch
+) -> None:
+    w = f.World(session)
+    github.commits = [[{"sha": "c" * 40}]]
+    monkeypatch.setattr(CreateExecutionByComment, "ci_jobs", lambda *_a: (_ for _ in ()).throw(RuntimeError("x")))
+    assert rerun_with_rocket(session, w, github) == (201, "Starting re-run (GitHub setup failed)")
+    assert github.reactions == [("org/repo", 99, "+1")]
+    assert github.calls_named("add_comment") == []
+
+
+def test_rerun_failure_comment_errors_are_only_logged(session, ready, bamboo, github) -> None:
+    w = f.World(session)
+    github.commits = [[{"sha": "c" * 40}]]
+    bamboo.submit_status, bamboo.submit_text = 404, "Plan not found"
+    github.failures["add_comment"] = [RuntimeError("gone")]
+    assert rerun_with_rocket(session, w, github) == (404, "Failed to create CI Plan")
     assert github.reactions == [("org/repo", 99, "-1")]
 
 
@@ -597,3 +653,67 @@ def test_rerun_waits_for_every_stopped_execution(session, ready, bamboo, github)
         session, w.pr.id, payloads.issue_comment("ci:rerun", number=w.pr.github_pr_id), w.plan.id
     )
     assert bamboo.events == [("stop", "PROJ-PLAN-77")] + [("check", "PROJ-PLAN-77")] * 2 + [("submit", "c" * 40)]
+
+
+# ---------------------------------------------------------------------------- stops Bamboo did not confirm
+def test_unconfirmed_stop_is_not_reported_as_cancelled(session, ready, bamboo, github, settings, monkeypatch) -> None:
+    w = f.World(session, statuses=(Status.IN_PROGRESS, Status.QUEUED))
+    monkeypatch.setattr(settings, "execution_cancel_wait_max_seconds", 0)
+    bamboo.stop_checks = None
+    assert new_commit(session, w) == (200, "Pull Request created")
+    assert bamboo.cancel_comments == []  # the old build keeps running: no "cancelled" note on it
+    session.refresh(w.build_stage)
+    assert w.build_stage.state == Status.IN_PROGRESS
+    new = session.scalars(select(CheckSuite).order_by(CheckSuite.id.desc())).first()
+    assert new.id != w.suite.id
+
+
+def test_rerun_keeps_the_checks_of_a_build_bamboo_did_not_stop(
+    session, ready, bamboo, github, settings, monkeypatch
+) -> None:
+    w = f.World(session, statuses=(Status.IN_PROGRESS, Status.QUEUED))
+    github.commits = [[{"sha": "c" * 40}]]
+    monkeypatch.setattr(settings, "execution_cancel_wait_max_seconds", 0)
+    bamboo.stop_checks = None
+    status = CreateExecutionByComment.run(
+        session, w.pr.id, payloads.issue_comment("ci:rerun", number=w.pr.github_pr_id), w.plan.id
+    )
+    assert status[0] == 201
+    assert bamboo.cancel_comments == []
+    session.refresh(w.build_stage)
+    assert w.build_stage.state == Status.IN_PROGRESS
+
+
+def test_stopped_execution_is_closed_when_the_new_plan_does_not_start(session, ready, bamboo, github) -> None:
+    w = f.World(session, statuses=(Status.IN_PROGRESS, Status.QUEUED))
+    bamboo.submit_status, bamboo.submit_text = 500, "boom"
+    assert new_commit(session, w)[1] == "Failed to create CI Plan"
+    session.refresh(w.build_stage)
+    assert w.build_stage.state == Status.CANCELLED  # ChecksSetup never runs for the new one: closed here
+
+
+def test_rerun_user_metadata_errors_do_not_stop_the_setup(session, ready, bamboo, github, monkeypatch) -> None:
+    from netdef_ci.github.re_run import base
+
+    w = f.World(session)
+    github.commits = [[{"sha": "c" * 40}]]
+
+    def explode(*_a, **_k):
+        raise RuntimeError("github users down")
+
+    monkeypatch.setattr(base, "sync_user_info", explode)
+    status = CreateExecutionByComment.run(
+        session, w.pr.id, payloads.issue_comment("ci:rerun", number=w.pr.github_pr_id), w.plan.id
+    )
+    assert status == (201, "Starting re-run (comment)")
+    assert session.scalars(select(Stage).where(Stage.check_suite_id != w.suite.id)).all()
+
+
+def test_rerun_that_did_not_start_records_no_retry(session, ready, bamboo, github) -> None:
+    w = f.World(session)
+    github.commits = [[{"sha": "c" * 40}]]
+    bamboo.submit_status, bamboo.submit_text = 500, "boom"
+    CreateExecutionByComment.run(
+        session, w.pr.id, payloads.issue_comment("ci:rerun", number=w.pr.github_pr_id), w.plan.id
+    )
+    assert session.scalars(select(AuditRetry)).all() == []  # the ci:rerun cooldown does not apply

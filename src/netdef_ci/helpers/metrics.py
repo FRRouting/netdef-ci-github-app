@@ -58,6 +58,11 @@ CI_JOB_DURATION = Histogram(
     ["stage", "status"],
 )
 CI_JOB_RETRIES = Counter("ci_job_retry_total", "CI job retries triggered, by reason (partial or full)", ["reason"])
+CI_JOBS_WITHOUT_WEBHOOK = Counter(
+    "ci_jobs_without_webhook_total",
+    "CI jobs created without the GitHub Check tasks (status polled from Bamboo), by Bamboo plan",
+    ["plan"],
+)
 CI_TIMEOUTS = Counter(
     "ci_job_timeout_total", "Check suites marked as hanged by the timeout watchdog (no update for >2h)"
 )
@@ -73,6 +78,11 @@ SLACK_NOTIFICATIONS = Counter(
 )
 GITHUB_API_REQUESTS = Counter(
     "github_api_requests_total", "Requests made to the GitHub API, by method and status class", ["method", "status"]
+)
+GITHUB_NOTICES = Counter(
+    "github_notices_total",
+    "Notices the app posts on GitHub pull requests (comments, reactions), by type and delivery status",
+    ["type", "status"],
 )
 GITHUB_CHECK_RUN_UPDATES = Counter(
     "github_check_run_update_verification_total",
@@ -179,6 +189,17 @@ def track_bamboo[T](operation: str, call: Callable[[], T]) -> T | None:
         status = "success" if code is None or int(code) < 400 else "error"
     BAMBOO_REQUESTS.labels(operation=operation, status=status).inc()
     BAMBOO_DURATION.labels(operation=operation).observe(time.monotonic() - start)
+    return result
+
+
+def track_github_notice[T](kind: str, call: Callable[[], T]) -> T:
+    """Count a notice posted on GitHub; an error is counted and raised again for the caller to handle."""
+    try:
+        result = call()
+    except Exception:
+        GITHUB_NOTICES.labels(type=kind, status="error").inc()
+        raise
+    GITHUB_NOTICES.labels(type=kind, status="sent").inc()
     return result
 
 

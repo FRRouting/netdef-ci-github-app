@@ -13,11 +13,11 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from netdef_ci.enums import RUNNING_STATUSES, Status
-from netdef_ci.models.audit_status import AuditStatus, audit_pair
+from netdef_ci.models.audit_status import AuditStatus, last_audit_pair
 from netdef_ci.models.base import Base, BigId, Output, StatusType, _session, _ts, _ts_updated, audit_retries_ci_jobs
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -46,6 +46,9 @@ class CiJob(Base):
     summary: Mapped[str | None] = mapped_column(String)
     # Tail of the failed build log, fetched from Bamboo once and reused by every summary rebuild.
     build_log: Mapped[str | None] = mapped_column(Text)
+    # False when the Bamboo job lacks the GitHub Check tasks: it never calls /update/status, so its status is polled
+    # from Bamboo (github/build/jobs_without_webhook.py).
+    webhook: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
 
     check_suite: Mapped[CheckSuite | None] = relationship(back_populates="ci_jobs", foreign_keys=[check_suite_id])
     stage: Mapped[Stage | None] = relationship(back_populates="jobs", foreign_keys=[stage_id])
@@ -60,7 +63,8 @@ class CiJob(Base):
         return self.state not in RUNNING_STATUSES
 
     def update_execution_time(self, *, commit: bool = True) -> None:
-        started, finished = audit_pair(self, "CiJob")
+        # A retried job has several audit entries: the latest finish and the start that preceded it.
+        started, finished = last_audit_pair(self, "CiJob")
         if started is None or finished is None:
             return
         duration = (finished.created_at - started.created_at).total_seconds()

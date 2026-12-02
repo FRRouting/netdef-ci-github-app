@@ -51,7 +51,18 @@ class MessageFormatter:
             self._link(j) for j in in_progress
         )
         header += self._success_failure(stage.name, jobs)
+        header += self._without_webhook(jobs)
         return header[:MAX_SUMMARY]
+
+    def _without_webhook(self, jobs: list[CiJob]) -> str:
+        """These jobs are also listed above by status; this section says why their status comes late."""
+        polled = [j for j in jobs if not j.webhook]
+        if not polled:
+            return ""
+        lines = "\n".join(
+            f"- **{j.name}** ({j.state.label}) -> {self.settings.browse_url(j.job_ref)}\n" for j in polled
+        )
+        return f"\n\n:warning: Jobs without webhook: {len(polled)}/{len(jobs)} (status polled from Bamboo)\n\n{lines}"
 
     def summary_with_footer(self, stage: Stage, url: str) -> str:
         stamp = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -87,7 +98,8 @@ class MessageFormatter:
 
     @staticmethod
     def _tests_message(job: CiJob) -> str:
-        failures = job.topotest_failures
+        # Partial retries reuse the job: only the failures of its current attempt describe this run.
+        failures = [f for f in job.topotest_failures if f.attempt == (job.retry or 0)]
         if not failures:
             return ""
         failure = failures[0]

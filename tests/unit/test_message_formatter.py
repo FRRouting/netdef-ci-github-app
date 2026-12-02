@@ -87,3 +87,27 @@ def test_build_log_is_downloaded_once_and_cleared_when_the_job_runs_again(sessio
     w.build_job.enqueue(github)
     assert w.build_job.build_log is None
     assert MessageFormatter().generate_message("Build", w.build_job).endswith("```\nchanged\n```\n")
+
+
+def test_jobs_without_webhook_are_listed_with_their_status(session, clients) -> None:
+    w = f.World(session, statuses=(Status.IN_PROGRESS, Status.QUEUED))
+    assert "without webhook" not in MessageFormatter().summary_basic_output(w.build_stage)
+    w.build_job.webhook = False
+    session.commit()
+    text = MessageFormatter().summary_basic_output(w.build_stage)
+    assert ":warning: Jobs without webhook: 1/1 (status polled from Bamboo)" in text
+    assert "- **Build job** (in_progress) -> https://ci.example.test/browse/PROJ-PLAN-77-BLD" in text
+
+
+def test_only_the_failures_of_the_current_attempt_are_shown(session, clients) -> None:
+    w = f.World(session, statuses=(Status.SUCCESS, Status.FAILURE))
+    w.tests_job.retry = 1
+    for attempt, case in ((0, "old_case"), (1, "new_case")):
+        session.add(
+            TopotestFailure(
+                ci_job_id=w.tests_job.id, test_suite="s", test_case=case, message="m", execution_time=1, attempt=attempt
+            )
+        )
+    session.commit()
+    text = MessageFormatter().summary_basic_output(w.tests_stage)
+    assert "new_case" in text and "old_case" not in text

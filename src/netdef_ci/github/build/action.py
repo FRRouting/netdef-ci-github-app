@@ -10,7 +10,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import exists, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session, object_session
 
 from netdef_ci.enums import Status
@@ -18,12 +18,27 @@ from netdef_ci.github.build.skip_old_tests import SkipOldTests
 from netdef_ci.helpers.config import get_settings
 from netdef_ci.helpers.logs import Log
 from netdef_ci.jobs import queue as jobs_queue
-from netdef_ci.models import CheckSuite, CiJob, Job, Stage, StageConfiguration
+from netdef_ci.models import CheckSuite, CiJob, Job, Plan, Stage, StageConfiguration
 
 
 def timeout_dedupe_key(check_suite_id: int) -> str:
     """Marks the `timeout_execution` job of a suite, so a resumed setup does not start a second chain of them."""
     return f"suite-{check_suite_id}"
+
+
+def ordered_stage_configs(session: Session) -> list[StageConfiguration]:
+    """Stage configurations in pipeline order, so stages are always created (and retried) in the same order."""
+    return list(
+        session.scalars(
+            select(StageConfiguration).order_by(StageConfiguration.position.nulls_last(), StageConfiguration.id)
+        )
+    )
+
+
+def uninitialized_output(stage: Stage, bamboo_ci_ref: str | None) -> dict[str, str]:
+    """Output of a stage that has not started yet; also used when a retry enqueues stages again."""
+    url = get_settings().browse_url(bamboo_ci_ref)
+    return {"title": f"{stage.name} summary", "summary": f"Uninitialized stage\nDetails at [{url}]({url})"}
 
 
 class Action:
@@ -36,7 +51,8 @@ class Action:
         session = object_session(check_suite)
         assert session is not None and check_suite.pull_request is not None
         self.session: Session = session
-        self.stage_configs = list(session.scalars(select(StageConfiguration).order_by(StageConfiguration.id)))
+        self.stage_configs = ordered_stage_configs(session)
+        self._plans_count: int | None = None
         self.log = Log("github_build_action", check_suite.pull_request.github_pr_id)
         self.log.warning(">>>> Building action to CheckSuite %s", check_suite.id)
 
@@ -52,6 +68,10 @@ class Action:
         self._create_jobs(rerun, resume)
         if not (resume and self._timeout_scheduled()):
             self._create_timeout_worker()
+        # Every run, resume included: an earlier attempt may have saved the jobs and failed before scheduling it.
+        from netdef_ci.github.build.jobs_without_webhook import detect_later
+
+        detect_later(self.session, self.check_suite)
 
     # ------------------------------------------------------------------
     def _create_jobs(self, rerun: bool, resume: bool = False) -> None:
@@ -169,17 +189,24 @@ class Action:
             stage.in_progress(self.github)
 
     def _uninitialized_output(self, stage: Stage) -> dict[str, str]:
-        url = self.settings.browse_url(self.check_suite.bamboo_ci_ref)
-        return {"title": f"{stage.name} summary", "summary": f"Uninitialized stage\nDetails at [{url}]({url})"}
+        return uninitialized_output(stage, self.check_suite.bamboo_ci_ref)
 
     def _initial_output(self, stage: Stage) -> dict[str, str]:
         url = self.settings.browse_url(self.check_suite.bamboo_ci_ref)
         return {"title": f"{stage.name} summary", "summary": f"Details at [{url}]({url})"}
 
     def _stage_name(self, stage_config: StageConfiguration) -> str:
-        assert self.check_suite.pull_request is not None
-        if len(self.check_suite.pull_request.plans) == 1 or not (self.name or "").strip():
-            return stage_config.github_check_run_name
-        if not self.settings.multi_plan:
+        """Counts the repository's plans, not the pull request's: plans move to whichever pull request was built
+        last, and the name of a stage must not change between executions of the same pull request."""
+        if not (self.name or "").strip() or not self.settings.multi_plan or self._repository_plans_count() == 1:
             return stage_config.github_check_run_name
         return f"{stage_config.github_check_run_name} - {self.name}"
+
+    def _repository_plans_count(self) -> int:
+        assert self.check_suite.pull_request is not None
+        if self._plans_count is None:
+            repository = self.check_suite.pull_request.repository
+            self._plans_count = int(
+                self.session.scalar(select(func.count(Plan.id)).where(Plan.github_repo_name == repository)) or 0
+            )
+        return self._plans_count

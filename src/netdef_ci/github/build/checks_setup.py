@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from netdef_ci import container
@@ -34,6 +34,10 @@ Response = tuple[int, str]
 # First deferred attempt (later ones use the job queue back-off, 5 + attempts**4 s). Short on purpose, as in the Ruby
 # application: until the resume creates the CI jobs, Bamboo status callbacks find no job and are dropped (404).
 SETUP_RETRY_DELAY_SECONDS = 10
+
+
+class RunningPlanUnavailable(Exception):
+    """Bamboo does not list the jobs of a build that has just started (yet)."""
 
 
 class ChecksSetup:
@@ -98,7 +102,7 @@ class ChecksSetup:
                 CheckSuite.pull_request_id == self.check_suite.pull_request_id,
                 CheckSuite.id > self.check_suite.id,
                 CheckSuite.bamboo_ci_ref.is_not(None),
-                or_(CheckSuite.plan_id == self.plan.id, CheckSuite.plan_id.is_(None)),
+                CheckSuite.of_plan(self.plan),
             )
             .limit(1)
         ).first()
@@ -110,11 +114,10 @@ class ChecksSetup:
         self.cancel_previous_executions()
         self._comment_cancelled()
         jobs = wait_for_running_jobs(self.check_suite.bamboo_ci_ref)
-        if not jobs:  # without jobs the stages would stay at "0/0" forever
-            self.log.error(
-                "No jobs were listed for %s; stages and check runs were not created", self.check_suite.bamboo_ci_ref
-            )
-            return 422, "Failed to fetch RunningPlan"
+        if not jobs:
+            # Without jobs the stages would stay at "0/0" forever: raise, so the setup is tried again later (the
+            # in-line run defers to `setup_github_checks`, which the queue retries) instead of ending without checks.
+            raise RunningPlanUnavailable(f"Bamboo did not list the jobs of {self.check_suite.bamboo_ci_ref}")
         github = container.github(self.check_suite)
         Action(self.check_suite, github, jobs, self.plan.name).create_summary(
             rerun=self.rerun, resume=not self.first_run
@@ -174,6 +177,25 @@ class ChecksSetup:
             )
         ):
             UnavailableJobs(suite).update(new_check_suite=self.check_suite, running_plans=running_plans)
+
+
+def cancel_stopped(
+    session: Session, check_suite: CheckSuite, plan: Plan, previous_check_suite_ids: Sequence[int], log: Log
+) -> None:
+    """The executions were stopped in Bamboo but the new plan did not start, so ChecksSetup never runs to close their
+    check runs. Best effort: the timeout job and the watch dog remain the fallback."""
+    if not previous_check_suite_ids:
+        return
+    try:
+        ChecksSetup(session, check_suite, plan, previous_check_suite_ids, first_run=False).cancel_previous_executions()
+    except Exception as error:
+        session.rollback()
+        log.error(
+            "Could not cancel the checks of stopped Check Suites %s: %s: %s",
+            list(previous_check_suite_ids),
+            type(error).__name__,
+            error,
+        )
 
 
 def setup_or_defer(

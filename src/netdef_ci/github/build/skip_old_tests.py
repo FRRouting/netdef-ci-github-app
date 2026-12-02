@@ -11,12 +11,12 @@
 from __future__ import annotations
 
 from sqlalchemy import select
-from sqlalchemy.orm import object_session
+from sqlalchemy.orm import Session, object_session
 
 from netdef_ci import container
 from netdef_ci.helpers.config import get_settings
 from netdef_ci.helpers.logs import Log
-from netdef_ci.models import CheckSuite, StageConfiguration
+from netdef_ci.models import CheckSuite, Plan, StageConfiguration
 
 
 class SkipOldTests:
@@ -25,10 +25,22 @@ class SkipOldTests:
         self.github = container.github(check_suite)
         session = object_session(check_suite)
         assert session is not None
-        configs = session.scalars(select(StageConfiguration).order_by(StageConfiguration.id))
-        self.stages = {f"[CI] {config.github_check_run_name}" for config in configs}
+        self.stages = self._current_check_run_names(session)
         self.log = Log("github_skip_old_tests")
         self.app_name = get_settings().github_app_name
+
+    def _current_check_run_names(self, session: Session) -> set[str]:
+        """Stage check runs may carry a plan suffix (`Action._stage_name`), so every configured name is kept both
+        bare and with each plan of the repository: the current checks of every plan are never skipped."""
+        assert self.check_suite.pull_request is not None
+        plan_names = list(
+            session.scalars(select(Plan.name).where(Plan.github_repo_name == self.check_suite.pull_request.repository))
+        )
+        names: set[str] = set()
+        for name in session.scalars(select(StageConfiguration.github_check_run_name)):
+            names.add(f"[CI] {name}")
+            names.update(f"[CI] {name} - {plan_name}" for plan_name in plan_names)
+        return names
 
     def skip_old_tests(self) -> None:
         assert self.check_suite.pull_request is not None

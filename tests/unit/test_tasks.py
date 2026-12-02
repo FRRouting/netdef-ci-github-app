@@ -16,7 +16,7 @@ from sqlalchemy import select
 from netdef_ci.enums import Status
 from netdef_ci.helpers import metrics
 from netdef_ci.helpers.db import utcnow
-from netdef_ci.models import CheckSuite, GithubUser, Job, TopotestFailure
+from netdef_ci.models import CheckSuite, CiJob, GithubUser, Job, TopotestFailure
 from netdef_ci.workers.ci_job_fetch_topotest_failures import fetch_topotest_failures
 from netdef_ci.workers.ci_job_status import ci_job_status
 from netdef_ci.workers.pr_bamboo_sync import classify, pr_bamboo_sync
@@ -124,7 +124,7 @@ def test_missing_failures_are_retried_with_growing_delay_then_dropped(session, c
     bamboo.job_results[w.tests_job.job_ref] = {}
     fetch_topotest_failures(session, w.tests_job.id, 1)
     job = session.scalars(select(Job)).one()
-    assert job.args == [w.tests_job.id, 2] and timedelta(minutes=9) < job.run_at - utcnow() <= timedelta(minutes=10)
+    assert job.args == [w.tests_job.id, 2, 0] and timedelta(minutes=9) < job.run_at - utcnow() <= timedelta(minutes=10)
     fetch_topotest_failures(session, w.tests_job.id, 4)  # more than 3 attempts: give up silently
     assert len(session.scalars(select(Job)).all()) == 1
     assert session.scalars(select(TopotestFailure)).all() == []
@@ -182,10 +182,11 @@ def test_watch_dog_survives_a_broken_suite(session, clients, bamboo) -> None:
     [
         (None, "unreachable"),
         ({}, "unreachable"),
-        ({"currentStage": "Final"}, "stale"),
-        ({"message": "stopped"}, "stale"),
-        ({"currentStage": "Tests", "progress": {"percentageCompleted": 2.5}}, "stale"),
-        ({"currentStage": "Tests", "finished": False, "progress": {"percentageCompleted": 0.3}}, "ok_running"),
+        ({"currentStage": "Final", "http-status": 200}, "ok_running"),  # still running in its Final stage
+        ({"currentStage": "Tests", "progress": {"percentageCompleted": 2.5}, "http-status": 200}, "ok_running"),
+        ({"message": "not building", "http-status": 404}, "stale"),
+        ({"message": "Unauthorized", "http-status": 401}, "unreachable"),
+        ({"message": "error", "http-status": 503}, "unreachable"),
     ],
 )
 def test_classification(status, expected) -> None:
@@ -206,7 +207,7 @@ def test_pr_bamboo_sync_fixes_stale_suites(session, clients, bamboo, github) -> 
         },
     ]
     github.listed_check_runs["in_progress"] = [{"id": 1}]
-    bamboo.statuses["PROJ-PLAN-77"] = {"currentStage": "Final"}
+    bamboo.statuses["PROJ-PLAN-77"] = {"message": "not building", "http-status": 404}
     bamboo.results["PROJ-PLAN-77"] = {}
     lines: list[str] = []
     grouped = pr_bamboo_sync(session, out=lines.append)
@@ -253,3 +254,24 @@ def test_single_sync(session, clients, bamboo) -> None:
     assert session.scalars(select(CheckSuite)).one().ci_jobs[-1].state == Status.SUCCESS
     assert "Ignored" in out
     assert single_sync(session, "NOPE-1", out.append) is False
+
+
+def test_failures_of_an_attempt_a_retry_replaced_are_not_stored(session, clients, bamboo) -> None:
+    w = f.World(session)
+    bamboo.job_results[w.tests_job.job_ref] = RESULT
+    w.tests_job.retry = 1
+    session.commit()
+    fetch_topotest_failures(session, w.tests_job.id, 1, 0)  # attempt 0 is over: Bamboo has attempt 1's result
+    assert session.scalars(select(TopotestFailure)).all() == []
+
+    def retried_meanwhile(ref, expand=""):
+        session.execute(CiJob.__table__.update().where(CiJob.id == w.tests_job.id).values(retry=2))
+        return RESULT
+
+    bamboo.result = retried_meanwhile
+    fetch_topotest_failures(session, w.tests_job.id, 1, 1)
+    assert session.scalars(select(TopotestFailure)).all() == []
+    fetch_topotest_failures(session, w.tests_job.id, 1)  # no attempt given: the current one
+    bamboo.result = lambda ref, expand="": RESULT
+    fetch_topotest_failures(session, w.tests_job.id, 1, 2)
+    assert {row.attempt for row in session.scalars(select(TopotestFailure))} == {2}

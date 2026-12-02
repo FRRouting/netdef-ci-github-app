@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, object_session
 from netdef_ci import container
 from netdef_ci.enums import Status
 from netdef_ci.github.build.message_formatter import MessageFormatter
+from netdef_ci.github.build.pending_jobs import PendingJobs
 from netdef_ci.helpers.config import get_settings
 from netdef_ci.helpers.logs import Log
 from netdef_ci.models import CiJob, Stage, StageConfiguration
@@ -100,12 +101,15 @@ class Summary:
                 continue  # still running (or unknown to Bamboo): leave it alone
             state = item.get("state")
             self.log.info("Previous stage job %s finished in Bamboo as %s; updating it", job.job_ref, state)
-            if state == "Successful":
-                job.success(self.github, agent="Bamboo")
-            elif state == "Failed":
-                job.failure(self.github, agent="Bamboo")
-            elif state == "Unknown":
+            if state == "Unknown":
                 job.cancelled(self.github, agent="Bamboo")
+                continue
+            if job.retry:
+                # The build result may not carry the completion time that tells a re-queued job's new result from
+                # the attempt that failed: the job's own result does.
+                item = container.bamboo().result(job.job_ref or "", expand="") or {}
+            if PendingJobs(self.github, "Bamboo").sync_job(self.session, job, item):
+                self.session.commit()
 
     def _must_update_previous_stage(self, current: Stage) -> None:
         position = int(current.configuration.position or 0) if current.configuration else 0

@@ -12,8 +12,26 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy.orm import Session
+
 from netdef_ci import container
+from netdef_ci.jobs import queue as jobs_queue
 from netdef_ci.models import CiJob
+
+FETCH_DELAY_SECONDS = 300  # Bamboo needs a few minutes to publish the test results of a failed job
+
+
+def schedule_fetch(session: Session, job: CiJob, count: int = 1, *, attempt: int | None = None) -> None:
+    """Schedule `fetch_topotest_failures` for the attempt (`ci_jobs.retry`) that failed, taken now: a later ci:retry
+    reuses the job, and its failures must not be stored under this attempt. Does not commit."""
+    jobs_queue.enqueue(
+        session,
+        "fetch_topotest_failures",
+        [job.id, count, (job.retry or 0) if attempt is None else attempt],
+        queue="fetch_topotest_failures",
+        delay_seconds=FETCH_DELAY_SECONDS * count,
+        commit=False,
+    )
 
 
 def retrieve_failures(job: CiJob) -> list[dict[str, Any]]:

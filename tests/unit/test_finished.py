@@ -141,3 +141,16 @@ def test_an_already_closed_suite_is_not_reopened(session, clients, bamboo, githu
     assert Finished(session, {"bamboo_ref": "PROJ-PLAN-77"}).finished() == (200, "Finished")
     assert github.calls == []  # no check run reopened and closed again
     assert slack.names() == ["finished"]
+
+
+def test_refused_credentials_are_not_a_stopped_build(session, clients, bamboo, github) -> None:
+    w = f.World(session, statuses=(Status.IN_PROGRESS, Status.QUEUED))
+    bamboo.results["PROJ-PLAN-77"] = result(("PROJ-PLAN-77-BLD", "Failed"))
+    for status in (
+        {"message": "Unauthorized", "http-status": 401},
+        {"message": "Forbidden", "status-code": 403, "http-status": 200},
+    ):
+        bamboo.statuses["PROJ-PLAN-77"] = status
+        assert Finished(session, {"bamboo_ref": "PROJ-PLAN-77"}).finished() == (200, "Still running")
+    session.refresh(w.build_job)
+    assert w.build_job.state == Status.IN_PROGRESS

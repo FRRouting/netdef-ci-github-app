@@ -13,7 +13,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, exists, func, select
+from sqlalchemy import Boolean, ColumnElement, ForeignKey, Index, Integer, String, exists, func, or_, select
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from netdef_ci.enums import RUNNING_STATUSES, Status
@@ -71,6 +71,15 @@ class CheckSuite(Base):
         back_populates="check_suite", order_by="CiJob.id", foreign_keys="CiJob.check_suite_id"
     )
     audit_retries: Mapped[list[AuditRetry]] = relationship(back_populates="check_suite")
+
+    @classmethod
+    def of_plan(cls, plan: Plan) -> ColumnElement[bool]:
+        """Condition matching the suites of `plan`, including the ones without a plan when that cannot be ambiguous
+        (see `Plan.suite_plan_ids`). Plans move to the pull request built last, so suites are matched by their own
+        plan, never through `pull_request.plans`."""
+        if None in plan.suite_plan_ids():
+            return or_(cls.plan_id == plan.id, cls.plan_id.is_(None))
+        return cls.plan_id == plan.id
 
     def is_running(self) -> bool:
         return bool(

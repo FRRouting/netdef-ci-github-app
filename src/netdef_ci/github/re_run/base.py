@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from netdef_ci import container
@@ -56,13 +56,14 @@ class RerunBase:
         return dig(self.payload, "repository", "full_name")
 
     def _running_suites(self, plan: Plan) -> list[CheckSuite]:
+        """Plans move to whichever pull request of the repository was built last, so the running suites are found
+        through the suite's own plan, not through `pull_request.plans`."""
         stmt = (
             select(CheckSuite)
             .join(PullRequest, CheckSuite.pull_request_id == PullRequest.id)
-            .join(Plan, Plan.pull_request_id == PullRequest.id)
             .join(CiJob, CiJob.check_suite_id == CheckSuite.id)
             .where(
-                Plan.id == plan.id,
+                CheckSuite.of_plan(plan),
                 PullRequest.github_pr_id == self.pr_id,
                 PullRequest.repository == self.repo,
                 CiJob.status.in_(list(RUNNING_STATUSES)),  # a suite whose jobs are all queued is running too
@@ -85,7 +86,7 @@ class RerunBase:
             .where(
                 PullRequest.github_pr_id == self.pr_id,
                 PullRequest.repository == self.repo,
-                or_(CheckSuite.plan_id == plan.id, CheckSuite.plan_id.is_(None)),
+                CheckSuite.of_plan(plan),
                 CheckSuite.bamboo_ci_ref.is_not(None),
             )
             .order_by(CheckSuite.id.desc())
@@ -101,10 +102,12 @@ class RerunBase:
             return
         self.log.info("Stopping previous execution")
         self.last_check_suite = None
-        self.stopped_suites = suites
         for check_suite in suites:
             self._stop_and_update(check_suite)
-        wait_until_stopped([suite.bamboo_ci_ref for suite in suites], self.log)
+        # A build Bamboo did not stop keeps running: its check runs are not closed as cancelled and its Bamboo
+        # result gets no "cancelled" comment (the timeout job and the watch dog keep following it).
+        still_running = set(wait_until_stopped([suite.bamboo_ci_ref for suite in suites], self.log))
+        self.stopped_suites = [suite for suite in suites if suite.bamboo_ci_ref not in still_running]
 
     def _stop_and_update(self, check_suite: CheckSuite) -> None:
         """Database and Bamboo only; the open check runs of `check_suite` are cancelled by ChecksSetup after the new
@@ -127,18 +130,34 @@ class RerunBase:
         status = run.start_plan()
         if status != 200:
             self.log.error("Bamboo plan could not be started for check suite %s (status %s)", check_suite.id, status)
-        sender = self.payload.get("sender") or {}
-        audit = AuditRetry(
-            check_suite_id=check_suite.id,
-            github_username=sender.get("login"),
-            github_id=None if sender.get("id") is None else str(sender.get("id")),
-            github_type=sender.get("type"),
-            retry_type="full",
-        )
-        self.session.add(audit)
-        self.session.commit()
-        sync_user_info(self.session, sender.get("id"), check_suite=check_suite, audit_retry=audit)
+            return status
+        self._record_full_retry(check_suite)
         return status
+
+    def _record_full_retry(self, check_suite: CheckSuite) -> None:
+        """Only a rerun that started counts: the AuditRetry is also the `ci:rerun` cooldown of CommandGuard, so a
+        failed start must leave the user free to ask again. Best effort: the user metadata must never keep a started
+        build from getting its checks."""
+        sender = self.payload.get("sender") or {}
+        try:
+            audit = AuditRetry(
+                check_suite_id=check_suite.id,
+                github_username=sender.get("login"),
+                github_id=None if sender.get("id") is None else str(sender.get("id")),
+                github_type=sender.get("type"),
+                retry_type="full",
+            )
+            self.session.add(audit)
+            self.session.commit()
+            sync_user_info(self.session, sender.get("id"), check_suite=check_suite, audit_retry=audit)
+        except Exception as error:
+            self.session.rollback()
+            self.log.error(
+                "Could not record the rerun user for Check Suite %s: %s: %s",
+                check_suite.id,
+                type(error).__name__,
+                error,
+            )
 
     def ci_jobs(self, check_suite: CheckSuite, plan: Plan) -> None:
         """GitHub phase (ChecksSetup): closes the stopped executions' check runs, comments on their Bamboo builds,
@@ -155,9 +174,12 @@ class RerunBase:
             log=self.log,
         )
 
-    def copy_check_suite(self, source: CheckSuite, pull_request: PullRequest | None = None) -> CheckSuite:
+    def copy_check_suite(
+        self, source: CheckSuite, pull_request: PullRequest | None = None, plan: Plan | None = None
+    ) -> CheckSuite:
         suite = CheckSuite(
             pull_request_id=(pull_request or source.pull_request).id,  # type: ignore[union-attr]
+            plan_id=plan.id if plan is not None else None,
             author=source.author,
             commit_sha_ref=source.commit_sha_ref,
             work_branch=source.work_branch,

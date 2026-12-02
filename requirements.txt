@@ -25,6 +25,7 @@ pydantic-settings==2.16.1
 pydantic_core==2.50.1
 PyJWT==2.15.1
 python-dotenv==1.2.4
+PyYAML==6.0.4
 SQLAlchemy==2.1.6
 starlette==1.10.0
 typing-inspection==0.4.4

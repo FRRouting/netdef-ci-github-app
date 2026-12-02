@@ -60,21 +60,23 @@ def cancel_jobs_without_check_run(jobs: list[CiJob], github: Any) -> None:
 
 def wait_until_stopped(
     bamboo_ci_refs: list[str | None], log: Log, *, sleep: Callable[[float], None] = time.sleep
-) -> bool:
+) -> list[str]:
     """After a stop request, wait (bounded by EXECUTION_CANCEL_WAIT_MAX_SECONDS) until Bamboo reports every given
-    execution as stopped. Returns False when the limit was reached; the caller starts the new execution anyway."""
+    execution as stopped. Returns the references Bamboo still runs at the limit (empty when every stop was
+    confirmed); the caller starts the new execution anyway, but must not report those as cancelled."""
     settings = get_settings()
     pending = [ref for ref in bamboo_ci_refs if ref]
     deadline = time.monotonic() + settings.execution_cancel_wait_max_seconds
     while True:
         pending = [ref for ref in pending if not container.bamboo().is_stopped(ref)]
         if not pending:
-            return True
+            return []
         if time.monotonic() >= deadline:
             log.error(
-                "Bamboo did not confirm the stop of %s within %ss; starting the new execution anyway",
+                "Bamboo did not confirm the stop of %s within %ss; starting the new execution anyway and leaving "
+                "the checks of the running build open",
                 ", ".join(pending),
                 settings.execution_cancel_wait_max_seconds,
             )
-            return False
+            return pending
         sleep(settings.execution_cancel_poll_seconds)

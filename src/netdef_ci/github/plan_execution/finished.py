@@ -26,6 +26,15 @@ from netdef_ci.models import CheckSuite, CiJob, Stage, StageConfiguration
 Response = tuple[int, str]
 
 
+AUTH_REFUSED = (401, 403)
+
+
+def _auth_refused(status: dict[str, Any]) -> bool:
+    """The HTTP status (`http-status`) is authoritative; the body's own `status-code` is only on some Bamboo errors."""
+    codes = (status.get("http-status"), status.get("status-code"))
+    return any(str(code).isdigit() and int(str(code)) in AUTH_REFUSED for code in codes)
+
+
 class BambooUnavailable(Exception):
     """Bamboo did not answer: the `finished_execution` job is retried with back-off."""
 
@@ -99,7 +108,9 @@ class Finished:
     # ------------------------------------------------------------------
     @staticmethod
     def _stopped(status: dict[str, Any]) -> bool:
-        return "message" in status and "finished" not in status
+        """Bamboo answers a stopped (or deleted) build with a message and no `finished`. A 401/403 is Bamboo refusing
+        the credentials (missing scope, revoked token), not a stopped build: the execution is left alone."""
+        return "message" in status and "finished" not in status and not _auth_refused(status)
 
     def _hanged(self, status: dict[str, Any]) -> bool:
         if self._stopped(status):

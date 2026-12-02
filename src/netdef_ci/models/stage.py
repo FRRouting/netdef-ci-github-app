@@ -129,11 +129,12 @@ class Stage(Base):
         # An open stage concludes the check run the pull request is waiting on; a fresh one would leave it queued or
         # in progress forever. Only a stage without a check run, or one already concluded (re-conclusion), gets a
         # new check run, so the previous result stays in GitHub's history.
-        if self.check_ref is None or self.state not in RUNNING_STATUSES:
+        # A check run GitHub no longer finds (deleted, or never readable: the client answers {} once its retries are
+        # spent) is replaced by a new one, so the conclusion is not lost.
+        check_ref = self.check_ref if self.state in RUNNING_STATUSES else None
+        if check_ref is None or not call(check_ref, output or {}):
             check_ref = str(github.create(self.full_name())["id"])
-        else:
-            check_ref = self.check_ref
-        call(check_ref, output or {})
+            call(check_ref, output or {})
         self._record(status, agent, check_ref=check_ref)
         from netdef_ci import container
 

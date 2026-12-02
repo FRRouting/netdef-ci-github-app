@@ -13,11 +13,14 @@ from __future__ import annotations
 
 from typing import Any
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from netdef_ci import container
+from netdef_ci.clients.bamboo import restart_accepted
 from netdef_ci.enums import Status
+from netdef_ci.github.build.jobs_without_webhook import detect_later
 from netdef_ci.github.build.retry import BuildRetry
 from netdef_ci.github.build.unavailable_jobs import UnavailableJobs
 from netdef_ci.github.duplicate_request_guard import CommandGuard
@@ -31,7 +34,7 @@ from netdef_ci.models import AuditRetry, CheckSuite, PullRequestSubscription, St
 Response = tuple[int, str]
 
 
-REFUSED = (404, 406, 409, 422)  # answers that mean "nothing was retried" (the comment gets :-1:)
+REFUSED = (404, 406, 409, 422, 502)  # answers that mean "nothing was retried" (the comment gets :-1:)
 
 
 class RetryBase:
@@ -105,15 +108,37 @@ class RetryBase:
         check_suite.retry = (check_suite.retry or 0) + 1
         self.session.commit()
         metrics.CI_JOB_RETRIES.labels(reason="partial").inc()
-        self._create_ci_jobs(check_suite)
-        container.bamboo().restart(check_suite.bamboo_ci_ref)
+        build_retry = self._create_ci_jobs(check_suite)
+        response = container.bamboo().restart(check_suite.bamboo_ci_ref)
+        if not restart_accepted(response):
+            return self._restart_failed(build_retry, response)
         UnavailableJobs(check_suite).update()
+        # Detected again: a job may have finished before its first detection ran (see jobs_without_webhook.detect).
+        detect_later(self.session, check_suite)
         container.slack().execution_started_notification(check_suite)
         if self.comment_id:
             self._reaction(self.comment_id, up=True)
         return 200, "Retrying failure jobs"
 
-    def _create_ci_jobs(self, check_suite: CheckSuite) -> None:
+    def _restart_failed(self, build_retry: BuildRetry, response: httpx.Response | None) -> Response:
+        """Bamboo did not restart the build: the retried checks go back to failure and the retry is undone (its
+        `AuditRetry` is removed, so CI_COMMAND_COOLDOWN_SECONDS does not refuse the user's next ci:retry)."""
+        check_suite = self.check_suite
+        assert check_suite is not None
+        self.log.error(
+            "Bamboo did not restart %s: HTTP %s",
+            check_suite.bamboo_ci_ref,
+            response.status_code if response is not None else "no response",
+        )
+        check_suite.retry = max((check_suite.retry or 0) - 1, 0)
+        self.session.commit()
+        build_retry.revert("Bamboo did not restart the build. Please retry again.")
+        build_retry.audit_retry.ci_jobs.clear()
+        self.session.delete(build_retry.audit_retry)
+        self.session.commit()
+        return 502, "Bamboo did not restart the build"
+
+    def _create_ci_jobs(self, check_suite: CheckSuite) -> BuildRetry:
         github = container.github(check_suite)
         sender = self.payload.get("sender") or {}
         audit = AuditRetry(
@@ -129,7 +154,11 @@ class RetryBase:
         build_retry = BuildRetry(self.session, check_suite, github, audit)
         build_retry.enqueued_stages()
         build_retry.enqueued_failure_tests()
-        container.bamboo().stop_plan(check_suite.bamboo_ci_ref)
+        # The stop (with its confirmation polls) is only sent to a build Bamboo still runs.
+        bamboo = container.bamboo()
+        if check_suite.bamboo_ci_ref and not bamboo.is_stopped(check_suite.bamboo_ci_ref):
+            bamboo.stop_plan(check_suite.bamboo_ci_ref)
+        return build_retry
 
     def _enqueued(self) -> Response:
         assert self.stage is not None and self.stage.check_suite is not None

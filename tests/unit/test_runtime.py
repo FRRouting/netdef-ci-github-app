@@ -228,6 +228,10 @@ def test_registered_handlers_cover_every_enqueued_job_name() -> None:
         "slack_username_to_id",
         "finished_execution",
         "retry_execution",
+        "detect_jobs_without_webhook",
+        "poll_jobs_without_webhook",
+        "sync_pending_jobs",
+        "revert_retry_check",
     }
 
 

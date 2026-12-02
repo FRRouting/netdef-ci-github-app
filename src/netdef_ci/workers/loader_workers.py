@@ -19,8 +19,11 @@ from netdef_ci.workers import (  # noqa: F401  (imported for their @job_handler 
     create_execution_by_comment,
     create_execution_by_plan,
     finished_execution,
+    poll_jobs_without_webhook,
     retry_execution,
+    revert_retry_check,
     slack_username2_id,
+    sync_pending_jobs,
     timeout_execution,
 )
 

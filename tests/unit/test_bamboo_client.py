@@ -141,7 +141,9 @@ def test_restart_rerun_stop_and_status_endpoints(router, client) -> None:
     router.delete(f"{BASE}/rest/api/latest/queue/PROJ-JOB-1").respond(200)
     assert client.stop_job("PROJ-JOB-1").status_code == 200
     router.get(f"{BASE}/rest/api/latest/result/status/PROJ-PLAN-1").respond(200, json={"currentStage": "Final"})
-    assert client.build_status("PROJ-PLAN-1") == {"currentStage": "Final"}
+    assert client.build_status("PROJ-PLAN-1") == {"currentStage": "Final", "http-status": 200}
+    router.get(f"{BASE}/rest/api/latest/result/status/PROJ-PLAN-2").respond(404, json={"message": "gone"})
+    assert client.build_status("PROJ-PLAN-2")["http-status"] == 404
 
 
 def _stop_routes(router, ref: str, get_status: int = 302, post_status: int = 302, states=("Finished",)):
@@ -234,9 +236,14 @@ def test_write_errors_return_none_instead_of_raising(router, client) -> None:
 def test_build_log_returns_last_ten_lines_with_bounded_retries(router, client) -> None:
     lines = "\n".join(f"l{i}" for i in range(30))
     route = router.get("https://ci1.example/log")
-    route.side_effect = [httpx.Response(200, text=""), httpx.Response(500, text=""), httpx.Response(200, text=lines)]
+    route.side_effect = [httpx.Response(200, text=""), httpx.Response(200, text=""), httpx.Response(200, text=lines)]
     assert client.build_log("https://ci1.example/log") == "\n".join(f"l{i}" for i in range(20, 30))
     assert client.slept == [5, 5]
+    for refused in (401, 404, 500):  # an error answer is not a log, and is not retried
+        route.side_effect = None
+        route.respond(refused, text="<html>login</html>")
+        client.slept.clear()
+        assert client.build_log("https://ci1.example/log") == "" and client.slept == []
     route.side_effect = None
     route.respond(200, text="")
     client.slept.clear()
@@ -271,3 +278,20 @@ def test_is_stopped_only_trusts_finished_or_removed_results(router, client, stat
 def test_is_stopped_is_false_when_bamboo_is_unreachable(router, client) -> None:
     router.get(f"{BASE}/rest/api/latest/result/PROJ-PLAN-5").mock(side_effect=httpx.ConnectTimeout("timeout"))
     assert client.is_stopped("PROJ-PLAN-5") is False
+
+
+def test_plan_specs_accepts_json_or_yaml_and_reports_refusals(router, client) -> None:
+    url = f"{BASE}/rest/api/latest/plan/PROJ-PLAN/specs"
+    route = router.get(url)
+    route.respond(200, json={"spec": {"code": "version: 2\n"}})
+    assert client.plan_specs("PROJ-PLAN") == "version: 2\n"
+    assert dict(route.calls.last.request.url.params) == {"format": "YAML"}
+    route.respond(200, json={"code": "version: 3\n"})
+    assert client.plan_specs("PROJ-PLAN") == "version: 3\n"
+    route.respond(200, text="version: 2\nplan: {}\n")
+    assert client.plan_specs("PROJ-PLAN") == "version: 2\nplan: {}\n"
+    for refused in (httpx.Response(403, text="no VIEW_CONFIGURATION"), httpx.Response(200, json={"other": 1})):
+        route.respond(refused.status_code, content=refused.content, headers=refused.headers)
+        assert client.plan_specs("PROJ-PLAN") is None
+    route.mock(side_effect=httpx.ConnectError("down"))
+    assert client.plan_specs("PROJ-PLAN") is None

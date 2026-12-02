@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from netdef_ci import container
@@ -30,7 +30,7 @@ from netdef_ci.bamboo_ci.stop_plan import (
     wait_until_stopped,
 )
 from netdef_ci.clients.github import GithubAuthError
-from netdef_ci.github.build.checks_setup import ChecksSetup, setup_or_defer
+from netdef_ci.github.build.checks_setup import ChecksSetup, cancel_stopped, setup_or_defer
 from netdef_ci.github.user_info import sync_user_info
 from netdef_ci.helpers.config import get_settings
 from netdef_ci.helpers.db import session_scope
@@ -111,7 +111,7 @@ class CreateExecutionByPlan:
             select(CheckSuite)
             .where(
                 CheckSuite.pull_request_id == self.pull_request.id,
-                or_(CheckSuite.plan_id == plan.id, CheckSuite.plan_id.is_(None)),
+                CheckSuite.of_plan(plan),
                 CheckSuite.bamboo_ci_ref.is_not(None),
             )
             .order_by(CheckSuite.id.desc())
@@ -144,10 +144,11 @@ class CreateExecutionByPlan:
         self.log.info("Check Suite created: %s", self.check_suite.id)
         self._stop_previous_execution()
         status = self._start_new_execution(plan)
+        previous = [self.last_check_suite.id] if self.has_previous_exec and self.last_check_suite else []
         if status != 200:
+            cancel_stopped(self.session, self.check_suite, plan, previous, self.log)
             self.status = (status, "Failed to create CI Plan")
             return
-        previous = [self.last_check_suite.id] if self.has_previous_exec and self.last_check_suite else []
         self.status = setup_or_defer(
             self.session,
             self.check_suite,
@@ -203,10 +204,10 @@ class CreateExecutionByPlan:
         cancel_jobs_without_check_run(last.running_jobs(), self.github)
         last.stopped_in_stage_id = getattr(last_in_progress_stage(self.session, last), "id", None)
         self.session.commit()
-        self.has_previous_exec = True
         container.bamboo().stop_plan(last.bamboo_ci_ref)
-        # The new execution only starts once Bamboo confirms the stop (or the wait limit is reached).
-        wait_until_stopped([last.bamboo_ci_ref], self.log)
+        # The new execution only starts once Bamboo confirms the stop (or the wait limit is reached). A build Bamboo
+        # did not stop keeps running: its checks are not reported as cancelled and it gets no "cancelled" comment.
+        self.has_previous_exec = not wait_until_stopped([last.bamboo_ci_ref], self.log)
 
     def _start_new_execution(self, plan: Plan) -> int:
         assert self.check_suite is not None

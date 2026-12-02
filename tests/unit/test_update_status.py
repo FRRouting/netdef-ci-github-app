@@ -29,12 +29,15 @@ def test_unknown_job_is_404(session, clients) -> None:
     assert update(session, {"status": "success"}) == (404, "CI JOB not found")
 
 
-def test_queued_job_ignores_everything_but_in_progress(session, clients) -> None:
+def test_queued_job_that_reports_its_end_is_confirmed_with_bamboo(session, clients) -> None:
     w = f.World(session)
-    assert update(session, {"status": "success", "bamboo_ref": w.build_job.job_ref}) == (304, "Not Modified")
-    assert update(session, {"status": "failure", "bamboo_ref": w.build_job.job_ref}) == (304, "Not Modified")
+    assert update(session, {"status": "success", "bamboo_ref": w.build_job.job_ref}) == (202, "Accepted")
+    assert update(session, {"status": "failed", "bamboo_ref": w.build_job.job_ref}) == (202, "Accepted")
+    assert update(session, {"status": "cancelled", "bamboo_ref": w.build_job.job_ref}) == (304, "Not Modified")
     session.refresh(w.build_job)
-    assert w.build_job.state == Status.QUEUED
+    assert w.build_job.state == Status.QUEUED  # the callback alone does not finish it
+    [confirm] = session.scalars(select(Job).where(Job.handler == "sync_pending_jobs")).all()  # one per job
+    assert confirm.args == [w.build_job.id, "Github", 1] and confirm.dedupe_key == f"confirm-{w.build_job.id}"
 
 
 def test_checkout_code_may_finish_without_having_started(session, clients) -> None:
@@ -92,7 +95,7 @@ def test_failure_without_tests_schedules_fetch_in_five_minutes(session, clients)
     w = f.World(session, statuses=(Status.IN_PROGRESS, Status.QUEUED))
     update(session, {"status": "failure", "bamboo_ref": w.build_job.job_ref})
     fetch = session.scalars(select(Job).where(Job.handler == "fetch_topotest_failures")).one()
-    assert fetch.args == [w.build_job.id, 1] and fetch.queue == "fetch_topotest_failures"
+    assert fetch.args == [w.build_job.id, 1, 0] and fetch.queue == "fetch_topotest_failures"
     assert timedelta(minutes=4, seconds=50) < fetch.run_at - utcnow() <= timedelta(minutes=5)
 
 

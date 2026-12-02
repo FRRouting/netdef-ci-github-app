@@ -127,6 +127,10 @@ class FakeGithub:
     def pull_requests(self, repo: str, state: str = "open") -> list[dict[str, Any]]:
         return self.pulls
 
+    def add_comment(self, pr_id: int, comment: str, repo: str) -> dict[str, Any]:
+        self._record("add_comment", pr_id, comment, repo)
+        return {"id": 1}
+
     def comment_reaction_thumb_up(self, repo: str, comment_id: int) -> dict[str, Any]:
         if self.fail_reactions:
             raise RuntimeError("reaction failed")
@@ -173,6 +177,9 @@ class FakeBamboo:
         self.job_results: dict[str, dict[str, Any] | None] = {}
         self.stopped: list[str | None] = []
         self.restarted: list[str | None] = []
+        self.restart_status = 200
+        # Bamboo Specs (YAML) export per plan key; a missing key is answered like a refused export (None).
+        self.specs: dict[str, str | None] = {}
         self.cancel_comments: list[tuple[Any, Any]] = []
         self.logs: dict[str, str] = {}
         self.unreachable = False
@@ -221,8 +228,12 @@ class FakeBamboo:
         self._reads[ref] = self._reads.get(ref, 0) + 1
         return self._reads[ref] > self.stop_checks
 
-    def restart(self, plan_key: str | None) -> None:
+    def restart(self, plan_key: str | None) -> httpx.Response | None:
         self.restarted.append(plan_key)
+        return httpx.Response(self.restart_status)
+
+    def plan_specs(self, plan_key: str) -> str | None:
+        return self.specs.get(plan_key)
 
     def comment_cancelled(self, check_suite: Any, new_check_suite: Any) -> None:
         self.cancel_comments.append((check_suite.bamboo_ci_ref, new_check_suite.bamboo_ci_ref))

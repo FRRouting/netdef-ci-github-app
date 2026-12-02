@@ -36,6 +36,26 @@ def audit_pair(obj: CiJob | Stage, kind: str) -> tuple[AuditStatus | None, Audit
     return started, finished
 
 
+def last_audit_pair(obj: CiJob | Stage, kind: str) -> tuple[AuditStatus | None, AuditStatus | None]:
+    """Latest `success`/`failure` entry and the latest `in_progress` entry before it: the run of the current attempt,
+    where `audit_pair` would pair the first start with the first finish of a job retried since."""
+    session = _session(obj)
+    base = select(AuditStatus).where(AuditStatus.auditable_type == kind, AuditStatus.auditable_id == obj.id)
+    finished = session.scalars(
+        base.where(AuditStatus.status.in_([Status.SUCCESS, Status.FAILURE]))
+        .order_by(AuditStatus.created_at.desc(), AuditStatus.id.desc())
+        .limit(1)
+    ).first()
+    if finished is None:
+        return None, None
+    started = session.scalars(
+        base.where(AuditStatus.status == Status.IN_PROGRESS, AuditStatus.created_at <= finished.created_at)
+        .order_by(AuditStatus.created_at.desc(), AuditStatus.id.desc())
+        .limit(1)
+    ).first()
+    return started, finished
+
+
 class AuditStatus(Base):
     __tablename__ = "audit_statuses"
     __table_args__ = (
