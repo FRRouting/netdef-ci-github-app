@@ -1,7 +1,18 @@
-# NetDEF CI GitHub App (Python)
+<p align="center">
+  <img src="doc/assets/octoboo.svg" alt="Octoboo, a cat-eared ghost with curly tentacles holding a bamboo stalk" width="200">
+</p>
 
-Server that connects **GitHub Pull Requests** to **Bamboo CI**: it receives webhooks, triggers the Bamboo plans, keeps the
-*Check Runs* on GitHub up to date, consolidates the results sent by Bamboo and notifies Slack.
+<h1 align="center">Octoboo (Python)</h1>
+
+<p align="center">
+  <em>The friendly ghost that haunts your pull requests and whispers them to Bamboo CI.</em>
+</p>
+
+---
+
+**Octoboo** (formerly *NetDEF CI GitHub App*) is the server that connects **GitHub Pull Requests** to **Bamboo CI**: it receives
+webhooks, triggers the Bamboo plans, keeps the *Check Runs* on GitHub up to date, consolidates the results sent by Bamboo and
+notifies Slack. This is the Python implementation; the Python package and CLI are still named `netdef_ci`.
 
 - Python **3.13** (3.13.18) · FastAPI + uvicorn · SQLAlchemy 2 + Alembic + PostgreSQL · httpx · PyJWT · prometheus-client
 - Own PostgreSQL job queue (`run_at`, named queues, retries with back-off), no Redis
