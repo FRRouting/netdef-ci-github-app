@@ -52,13 +52,14 @@ flowchart LR
 
 | Process | Started by | Role |
 |---|---|---|
-| Puma + Sinatra (`app/github_app.rb`) | `config.ru` (systemd unit `githubcheck`) | Receives HTTP requests, authenticates them and delegates to `lib/`. Routes should not hold business logic. |
-| 3 × Delayed Job workers (`rake jobs:work`) | Spawned by `config.ru` | Run background jobs stored in the `delayed_jobs` table. |
-| `workers/watch_dog.rb` | `bin/watch_dog_prod.sh` (cron) | Finds executions that look stuck and finishes them from the Bamboo result. |
+| Puma + Sinatra (`app/github_app.rb`) | `config.ru` (systemd unit `netdef-ci-ruby-web`, Ansible) | Receives HTTP requests, authenticates them and delegates to `lib/`. Routes should not hold business logic. |
+| Delayed Job workers (`rake jobs:work`) | One systemd unit per queue group, `netdef-ci-ruby-worker-<name>` (Ansible `netdef_ci_job_workers`) | Run background jobs stored in the `delayed_jobs` table. Outside Ansible (local development only) `config.ru` spawns 3 workers for every queue. |
+| `workers/watch_dog.rb` | systemd timer `netdef-ci-ruby-watchdog` (Ansible) | Finds executions that look stuck and finishes them from the Bamboo result. |
+| `workers/pr_bamboo_sync.rb` | systemd timer `netdef-ci-ruby-pr-sync` (Ansible) | Closes executions that GitHub shows as active but Bamboo no longer builds (`404`). |
 | PostgreSQL | external | All state: PRs, check suites, stages, jobs, audit trail and the job queue. |
 
 Worker stdout and stderr (including Delayed Job's `FAILED ... with <exception>` lines) go to the **systemd
-journal** (`journalctl -u githubcheck`), not to `logs/`. See [Observability](#7-observability).
+journal** (`journalctl -u 'netdef-ci-ruby-*'`), not to `logs/`. See [Observability](#7-observability).
 
 ## 3. Code layout
 
@@ -182,8 +183,17 @@ anything is enqueued. ⚠️ The jobs do not follow the three-phase pattern yet 
 
 - `TimeoutExecution` (queue `timeout_execution`) checks each execution every 30 minutes. If no job was updated for
   2 hours, it calls `Finished` with `hanged: true`.
-- `watch_dog.rb` (cron) does the same in bulk for executions that look stale.
-- `PrBambooSync` cross-checks GitHub check runs, the database and Bamboo, and reports mismatches.
+- `watch_dog.rb` (systemd timer) does the same in bulk for executions that look stale.
+- `PrBambooSync` (systemd timer) cross-checks GitHub check runs, the database and Bamboo. Only a `404` from
+  `/result/status` (Bamboo no longer builds it) counts as stale; it then calls `Finished` **without** `hanged`, so
+  `Finished` reads Bamboo again and keeps a running build open. Any other answer (`401`/`403`, `5xx`, timeout) is
+  only reported for manual review.
+
+### 5.6 Jobs without webhook
+
+A job whose Bamboo task list does not run the GitHub Check scripts never calls `/update/status`. It is created with
+`ci_jobs.webhook = false`, its status is polled from Bamboo every 2 minutes (queue `poll_jobs_without_webhook`), and
+the stage summary lists it under "Jobs without webhook". See [Jobs without webhook](jobs-without-webhook.md).
 
 ## 6. Failure handling and idempotency (read this before changing a job)
 
@@ -264,7 +274,7 @@ protects against a **single trigger whose job is retried**. Both are needed.
 | `logs/pr<NUMBER>.log` | Everything about one PR's execution set-up. |
 | `logs/github_update_status.log`, `ci_job_status.log`, `github_plan_execution_finished.log` | Bamboo callbacks and summaries. |
 | `logs/github_retry.log`, `github_rerun_*.log` | Retry and rerun requests. |
-| `journalctl -u githubcheck` | Delayed Job lifecycle: `RUNNING`, `COMPLETED after N`, `FAILED (n prior attempts) with <Exception>`. Timestamps are flush times (stdout is buffered). |
+| `journalctl -u 'netdef-ci-ruby-worker-*'` | Delayed Job lifecycle: `RUNNING`, `COMPLETED after N`, `FAILED (n prior attempts) with <Exception>`. Timestamps are flush times (stdout is buffered). |
 | `GET /metrics` | Prometheus metrics (`lib/helpers/prometheus_metrics.rb`): HTTP, Bamboo calls, retries, timeouts, Delayed Job gauges. Dashboard: `grafana_dashboard.json`. |
 
 Useful queries when something looks wrong with a PR:

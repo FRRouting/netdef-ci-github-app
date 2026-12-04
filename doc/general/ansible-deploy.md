@@ -40,7 +40,7 @@ deploy/ansible/
 | Configuration | `/etc/netdef-ci-ruby/config.yml` (webhook secret, GitHub Apps, metrics credentials, `ci.url`, port), `/etc/netdef-ci-ruby/database.yml`, `~/.netrc` (0600: Bamboo as `ci1.netdef.org`, Slack as `slack_bot.netdef.org`); the Bamboo 12 service account (`vault_netdef_ci_bamboo_client_id/client_secret`) goes to the env file as `BAMBOO_CLIENT_ID`/`BAMBOO_CLIENT_SECRET`/`BAMBOO_OAUTH_SCOPE` and replaces the netrc credentials      |
 | Release links | the code reads/writes some paths relative to its directory; each release gets symlinks: `config.yml`, `config/database.yml`, `logs/`, `tmp/`, `puma.pid`, `.session.key`, `telemetry.json`, `watch_dog.log`                  |
 | Ruby/gems     | `/opt/ruby/3.3.13` (idempotent), the Bundler version of `Gemfile.lock` (`BUNDLED WITH`), `bundle install` into `<release>/vendor/bundle`                                                                                     |
-| Processes     | `netdef-ci-ruby-web.service` (Puma, `WEB_CONCURRENCY` workers), `netdef-ci-ruby-worker-{q0-1,q2-3,q4-5,q6-7,q8-9,create-by-plan,create-by-comment,create-by-command,timeout,topotest,pending-jobs}.service`, `netdef-ci-ruby.target`, timers `netdef-ci-ruby-watchdog` and `netdef-ci-ruby-pr-sync` |
+| Processes     | `netdef-ci-ruby-web.service` (Puma, `WEB_CONCURRENCY` workers), `netdef-ci-ruby-worker-{q0-1,q2-3,q4-5,q6-7,q8-9,create-by-plan,create-by-comment,create-by-command,timeout,topotest,pending-jobs,jobs-without-webhook}.service`, `netdef-ci-ruby.target`, timers `netdef-ci-ruby-watchdog` and `netdef-ci-ruby-pr-sync` |
 | Hardening     | `NoNewPrivileges`, `ProtectSystem=strict` (writable: log and state directories), `ProtectHome`, `PrivateTmp/Devices`, empty `CapabilityBoundingSet=`, `RestrictAddressFamilies`, `UMask=0027`…                             |
 | Migrations    | `bundle exec rake db:migrate` with the **new** release, before switching `current` (`netdef_ci_run_migrations: false` to skip)                                                                                              |
 | Restart       | the `Restart netdef-ci` handler only fires when config, a unit or the `current` link changes                                                                                                                                 |
@@ -48,7 +48,8 @@ deploy/ansible/
 
 Every queue used by the code must be in some worker of `netdef_ci_job_workers`, or its jobs never run. The queues are
 `0`–`9` (status updates, `github_pr_id % 10`), `create_execution_by_plan`, `create_execution_by_comment`,
-`create_execution_by_command`, `timeout_execution`, `fetch_topotest_failures` and `sync_pending_jobs`.
+`create_execution_by_command`, `timeout_execution`, `fetch_topotest_failures`, `sync_pending_jobs` and
+`poll_jobs_without_webhook`.
 
 ## Prerequisites
 
@@ -67,7 +68,8 @@ Every queue used by the code must be in some worker of `netdef_ci_job_workers`, 
 | same                                        | `netdef_ci_version`            | tag/commit (mandatory in production)                              |
 | same                                        | `netdef_ci_ci_host`            | Bamboo host used in `https://<host>/browse/<KEY>` links           |
 | same                                        | `netdef_ci_timers`             | schedules replacing the cron entries                              |
-| same                                        | `netdef_ci_legacy_units`       | units of the manual installation to stop (optional)               |
+| same                                        | `netdef_ci_legacy_units`       | units of the manual installation to remove (skipped if absent)    |
+| same                                        | `netdef_ci_legacy_cron_users`  | users whose old cron entries are removed (skipped if absent)      |
 | `vault.yml` (encrypted)                     | `vault_netdef_ci_*`            | database, webhook secret (≥ 16 characters), Bamboo, Slack, Apps   |
 
 The vault uses the same variable names as the Python deployment; a `postgresql+psycopg://` database URL is accepted and
@@ -113,13 +115,23 @@ To only reconfigure without checking Ruby again: `--tags app`. Ruby is built onl
 
 ## Moving from the manual installation
 
-Today production runs `deployment/github_server.service` (user `githubchecks`, port 4667) and cron entries for
-`bin/watch_dog_prod.sh` and `bin/pr_bamboo_sync.sh`. On the first deploy:
+Ansible is the **only** supported deployment. The manual installation (`github_server.service` running
+`deployment/server.sh`, user `githubchecks`, port 4667, and cron entries for `bin/watch_dog_prod.sh` and
+`bin/pr_bamboo_sync.sh`) is no longer in the repository, and the role removes what it left on the host
+(`tasks/legacy.yml`, enabled in both inventories):
 
-1. Set `netdef_ci_legacy_units: [github_server.service]` in the inventory: the role stops and disables it before the new
-   services start (both would compete for the port and the jobs).
-2. Remove the cron entries by hand: the `netdef-ci-ruby-watchdog` and `netdef-ci-ruby-pr-sync` timers replace them.
+1. `netdef_ci_legacy_units: [github_server.service]`: the unit is stopped, disabled and its file removed from
+   `/etc/systemd/system` before the new services start (both would compete for the port and the jobs).
+2. `netdef_ci_legacy_cron_users: [githubchecks]`: the crontab entries matching `netdef_ci_legacy_cron_pattern`
+   (`bin/watch_dog_*.sh`, `bin/pr_bamboo_sync.sh`) are removed; other entries are kept. The
+   `netdef-ci-ruby-watchdog` and `netdef-ci-ruby-pr-sync` timers replace them.
 3. Point `vault_netdef_ci_database_url` at the existing database; the migrations already applied are skipped.
+
+Both steps are skipped once nothing is left, so later deploys report no change. The old checkout
+(`/home/githubchecks/server`) is not deleted: remove it by hand once its keys and `config.yml` are no longer needed.
+
+⚠️ Do not update that old checkout with `git pull` before the first Ansible deploy: `deployment/server.sh` no longer
+exists, so `github_server.service` would fail on its next restart.
 
 ## Rollback
 
@@ -176,7 +188,8 @@ Results of the last run (ansible-core from Debian trixie, Ruby 3.3.13 built from
 | Rollback                                          | `changed=3`; `current` back to the previous release, units `active`            |
 | Stop, stop again, start                           | `changed=4` → `changed=0` (all `inactive`/`disabled`) → `changed=2`, `active`  |
 | Queues                                            | a job in queue `7` runs; one in an unlisted queue is not taken by any worker   |
-| `netdef_ci_legacy_units: [github_server.service]` | the fake legacy unit ends `inactive` and `disabled`                            |
+| `netdef_ci_legacy_units: [github_server.service]` | the fake legacy unit ends `inactive` and `disabled`, its file removed          |
+| `netdef_ci_legacy_cron_users` (`legacy.yml` alone, same image + `cron`) | only the matching cron entries are removed; a missing user/unit is skipped; second run `changed=0` |
 | `systemd-analyze security` (web unit)             | 3.2 OK                                                                         |
 
 Not exercised: real SSH/`become` (the container uses a `local` connection), the git strategy, real GitHub, Bamboo and

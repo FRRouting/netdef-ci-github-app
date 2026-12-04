@@ -84,6 +84,8 @@ module Github
 
         @restarted = true
         Github::Build::UnavailableJobs.new(@check_suite).update
+        # Detected again: a job may have finished before its first detection ran (see JobsWithoutWebhook.detect).
+        Github::Build::JobsWithoutWebhook.detect_later(@check_suite)
 
         SlackBot.instance.execution_started_notification(@check_suite)
 

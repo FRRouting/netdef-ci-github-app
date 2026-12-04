@@ -12,7 +12,7 @@
 # `plans` table, not an Ansible variable. Secrets live in vault.yml (see vault.yml.example).
 netdef_ci_env: production
 netdef_ci_version: REPLACE_WITH_RELEASE_TAG_OR_COMMIT   # production deploys must name an explicit tag/commit
-netdef_ci_repo_url: REPLACE_WITH_REPOSITORY_URL
+netdef_ci_repo_url: https://github.com/FRRouting/netdef-ci-github-app
 
 netdef_ci_listen_host: 0.0.0.0
 netdef_ci_listen_port: 4667                  # production port
@@ -26,6 +26,7 @@ netdef_ci_timers:
   watchdog: {enabled: true, on_calendar: "*:0/15"}
   pr_sync: {enabled: true, on_calendar: "hourly"}
 
-# The current manual installation (deployment/github_server.service, user githubchecks) listens on the same port:
-# list its unit here to stop and disable it on the first deploy, and remove its cron entries by hand.
-# netdef_ci_legacy_units: [github_server.service]
+# The manual installation (github_server.service, user githubchecks) listens on the same port and its cron entries
+# run the watchdog and pr-sync: both are removed on deploy (skipped once gone). Ansible is the only deployment.
+netdef_ci_legacy_units: [github_server.service]
+netdef_ci_legacy_cron_users: [githubchecks]

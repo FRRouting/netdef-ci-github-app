@@ -26,9 +26,9 @@
 - name: Install systemd units
   ansible.builtin.include_tasks: systemd.yml
 
-- name: Stop the units of a manual installation
+- name: Remove the manual installation (systemd units and cron entries)
   ansible.builtin.include_tasks: legacy.yml
-  when: netdef_ci_legacy_units | length > 0
+  when: netdef_ci_legacy_units | length > 0 or netdef_ci_legacy_cron_users | length > 0
 
 - name: Switch the current release
   ansible.builtin.include_tasks: switch.yml
