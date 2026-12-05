@@ -32,6 +32,7 @@ class FakeGithub:
         self.fail_reactions = False
         # Like the real client, which authenticates on its first API call: every call raises GithubAuthError.
         self.fail_auth = False
+        self.missing_users: set[str] = set()  # logins user_exists() reports as unknown (GitHub 404)
         # Errors raised by the next calls of a method, e.g. {"create": [GithubNotFound(404, "")]}; consumed in order.
         self.failures: dict[str, list[BaseException]] = {}
 
@@ -114,6 +115,10 @@ class FakeGithub:
         return self.users.get(
             github_id, {"login": f"user{github_id}", "name": "User", "email": None, "type": "User", "company": "ACME"}
         )
+
+    def user_exists(self, login: str) -> bool:
+        self._record("user_exists", login)
+        return login not in self.missing_users
 
     def pull_request_info(self, pr_id: int, repo: str) -> dict[str, Any]:
         # Like GitHub: the head of the PR is its last commit.
@@ -281,3 +286,6 @@ class FakeSlack:
 
     def find_user_id_by_name(self, name: str) -> str | None:
         return self.user_ids.get(name)
+
+    def invalid_subscription_dm(self, login: str, slack_user_id: str) -> None:
+        self._rec("invalid_subscription_dm", (login, slack_user_id))

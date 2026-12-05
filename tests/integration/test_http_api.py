@@ -15,10 +15,10 @@ import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 
 from netdef_ci.enums import Status
-from netdef_ci.models import Job, PullRequest, WebhookDelivery
+from netdef_ci.models import Job, PullRequest, PullRequestSubscription, WebhookDelivery
 from tests import factories as f
 from tests import payloads
 
@@ -286,7 +286,7 @@ def test_duplicate_deliveries_are_ignored_only_when_enabled(api, session, settin
     api.github("pull_request", payloads.pull_request(), **headers)
     assert len(session.scalars(select(Job)).all()) == 2  # default: no de-duplication
     monkeypatch.setattr(settings, "webhook_dedupe_ttl_seconds", 600)
-    session.query(Job).delete()
+    session.execute(delete(Job))
     session.commit()
     first = api.github("pull_request", payloads.pull_request(), **{"X-GitHub-Delivery": "dup-1"})
     second = api.github("pull_request", payloads.pull_request(), **{"X-GitHub-Delivery": "dup-1"})
@@ -371,7 +371,7 @@ def test_github_and_callback_records_expire_independently(api, session, settings
 
     monkeypatch.setattr(settings, "bamboo_callback_max_age_seconds", 300)
     assert api.status({"status": "success", "bamboo_ref": "X-1", "timestamp": int(time.time())}).status_code == 404
-    session.query(WebhookDelivery).update({"received_at": utcnow() - timedelta(seconds=400)})
+    session.execute(update(WebhookDelivery).values(received_at=utcnow() - timedelta(seconds=400)))
     session.commit()
     monkeypatch.setattr(settings, "webhook_dedupe_ttl_seconds", 60)
     api.github("ping", {}, **{"X-GitHub-Delivery": "keep-callbacks"})  # GitHub cleanup: older than 60 s
@@ -395,6 +395,20 @@ def test_slack_subscription_and_settings(api, session) -> None:
     settings = api.http.post("/slack/settings", content=json.dumps({"slack_user_id": "ABC"}), headers=auth)
     assert settings.status_code == 200 and "Pull Request" in settings.text
     assert api.http.post("/slack/settings", content=b"{}", headers={"Authorization": ""}).status_code == 401
+
+
+def test_slack_user_subscription_answers_at_once_and_a_job_removes_an_unknown_login(
+    api, session, run_jobs, github, slack
+) -> None:
+    f.World(session)
+    github.missing_users.add("ghost")
+    payload = json.dumps({"rule": "user", "target": "ghost", "notification": "all", "slack_user_id": "ABC"})
+    response = api.http.post("/slack", content=payload, headers=api.basic("slackbot", "slackpass"))
+    assert (response.status_code, response.text) == (200, "Subscription created")
+    assert github.calls_named("user_exists") == []  # not asked during the request
+    assert run_jobs() == 1
+    assert session.scalars(select(PullRequestSubscription)).all() == []
+    assert slack.events == [("invalid_subscription_dm", ("ghost", "ABC"))]
 
 
 def test_slack_running_prs(api, session) -> None:

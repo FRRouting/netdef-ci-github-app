@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from netdef_ci.enums import Status
 from netdef_ci.models import CheckSuite, CiJob, Job, Stage, TopotestFailure
@@ -141,7 +141,7 @@ def test_new_commit_cancels_the_running_execution(session, system, run_jobs, bam
     first_jobs = session.scalars(select(CiJob).where(CiJob.check_suite_id == first.id)).all()
     assert all(j.state == Status.CANCELLED for j in first_jobs)
     # a late callback of the cancelled execution is still recorded but schedules no summary
-    session.query(Job).filter(Job.handler == "ci_job_status").delete()
+    session.execute(delete(Job).where(Job.handler == "ci_job_status"))
     session.commit()
     assert callback(system, BLD, "success") == (200, "Success")
     assert session.scalars(select(Job).where(Job.handler == "ci_job_status")).all() == []

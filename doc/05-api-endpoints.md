@@ -76,6 +76,10 @@ curl -sS https://ci.example.invalid/update/status -H "Signature: $SIG" --data-bi
 
 - with the `event` key → table of the author's PRs (`github_user`) with running jobs, or "No running PR";
 - without `event` → subscription: `{"rule":"notify|user","target":"12","notification":"all|errors|pass|off","slack_user_id":"U1"}` → `Subscription created | Subscription updated | Unsubscribed | Invalid GitHub username`.
+  The request never calls GitHub. A `user` login already in `github_users` is accepted at once; an unknown login is
+  subscribed (`Subscription created`) and checked by the `check_subscription_user` job, which removes the subscription
+  and sends the Slack user a direct message when GitHub answers 404. `Invalid GitHub username` is answered at once only
+  when no pull request exists yet (no GitHub App to ask). `off` removes the subscription without any check.
 
 `POST /slack/settings` `{"slack_user_id":"U1"}` → table of subscriptions or `You don't have any subscription`. Without valid credentials: `401`.
 

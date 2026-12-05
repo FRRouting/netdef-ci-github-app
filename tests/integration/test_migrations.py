@@ -11,7 +11,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from sqlalchemy import text
+from alembic.config import Config
+from sqlalchemy import Engine, text
 
 from tests.conftest import IS_PG, TEST_DATABASE_URL
 
@@ -20,9 +21,7 @@ pytestmark = pytest.mark.skipif(not IS_PG, reason="migrations run only on Postgr
 INDEX = "index_ci_jobs_on_job_ref"
 
 
-def _alembic_config():
-    from alembic.config import Config
-
+def _alembic_config() -> Config:
     root = Path(__file__).resolve().parents[2]
     config = Config(str(root / "alembic.ini"))
     config.set_main_option("script_location", str(root / "migrations"))
@@ -30,7 +29,7 @@ def _alembic_config():
     return config
 
 
-def _index_is_valid(engine) -> bool:
+def _index_is_valid(engine: Engine) -> bool | None:
     with engine.connect() as conn:
         return conn.scalar(
             text("SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = :n"),
@@ -38,7 +37,7 @@ def _index_is_valid(engine) -> bool:
         )
 
 
-def test_interrupted_performance_indexes_migration_can_run_again(engine) -> None:
+def test_interrupted_performance_indexes_migration_can_run_again(engine: Engine) -> None:
     """A cancelled CREATE INDEX CONCURRENTLY leaves the column added and an INVALID index, with 0003 not recorded."""
     from alembic import command
 

@@ -6,17 +6,25 @@
 #  Copyright (c) 2026 by
 #  Network Device Education Foundation, Inc. ("NetDEF")
 
-"""Slack `/subscribe` command: subscribe to notifications of a PR or GitHub user (port of Slack::Subscribe)."""
+"""Slack `/subscribe` command: subscribe to notifications of a PR or GitHub user (port of Slack::Subscribe).
+
+A GitHub login is checked against `github_users` only: the request never waits on GitHub. A login not seen yet is
+subscribed at once and checked by the `check_subscription_user` job, which removes the subscription (and tells the
+Slack user) when GitHub does not know it."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from netdef_ci import container
-from netdef_ci.models import PullRequest, PullRequestSubscription
+from netdef_ci.jobs import queue as jobs_queue
+from netdef_ci.models import GithubUser, PullRequest, PullRequestSubscription
+
+CHECK_QUEUE = "check_subscription_user"
+
+UserCheck = Literal["valid", "invalid", "unknown"]
 
 
 def subscribe(session: Session, payload: dict[str, Any]) -> str:
@@ -28,36 +36,39 @@ def subscribe(session: Session, payload: dict[str, Any]) -> str:
         )
     ).first()
     notification = str(payload.get("notification") or "")
-    if subscription is not None and "off" in notification:
-        session.delete(subscription)
-        session.commit()
-        subscription = None
-    if _invalid_github_user(session, payload):
-        return "Invalid GitHub username"
-    if subscription is None and "off" in notification:
+    if "off" in notification:
+        if subscription is not None:
+            session.delete(subscription)
+            session.commit()
         return "Unsubscribed"
-    if subscription is None:
-        created = PullRequestSubscription(
-            rule=payload.get("rule") or "",
-            target=str(payload.get("target")),
-            slack_user_id=payload.get("slack_user_id") or "",
-            notification=notification,
-        )
-        session.add(created)
+    if subscription is not None:
+        subscription.notification = notification
         session.commit()
-        return "Subscription created"
-    subscription.notification = notification
+        return "Subscription updated"
+    check = _github_user_check(session, payload)
+    if check == "invalid":
+        return "Invalid GitHub username"
+    created = PullRequestSubscription(
+        rule=payload.get("rule") or "",
+        target=str(payload.get("target")),
+        slack_user_id=payload.get("slack_user_id") or "",
+        notification=notification,
+    )
+    session.add(created)
+    if check == "unknown":
+        session.flush()
+        jobs_queue.enqueue(session, CHECK_QUEUE, [created.id], queue=CHECK_QUEUE, commit=False)
     session.commit()
-    return "Subscription updated"
+    return "Subscription created"
 
 
-def _invalid_github_user(session: Session, payload: dict[str, Any]) -> bool:
+def _github_user_check(session: Session, payload: dict[str, Any]) -> UserCheck:
     if "notify" in str(payload.get("rule") or ""):
-        return False
-    # A login lookup (`/users/<login>`) is not tied to a repository: one call through the most recent pull request's
-    # App is enough (the client already falls back to the other Apps when that one cannot authenticate).
-    pr = session.scalars(select(PullRequest).order_by(PullRequest.id.desc()).limit(1)).first()
-    if pr is None:
-        return True
-    github = container.github(pr.last_check_suite())
-    return not github.fetch_username(str(payload.get("target")))
+        return "valid"
+    login = str(payload.get("target"))
+    if session.scalars(select(GithubUser.id).where(GithubUser.github_login == login).limit(1)).first() is not None:
+        return "valid"
+    # The job asks GitHub through a pull request's App; without any pull request there is nobody to ask.
+    if session.scalars(select(PullRequest.id).limit(1)).first() is None:
+        return "invalid"
+    return "unknown"

@@ -23,7 +23,7 @@ branch_labels = None
 depends_on = None
 
 
-def _ts():
+def _ts() -> list[sa.Column]:
     return [
         sa.Column("created_at", sa.DateTime(), nullable=False),
         sa.Column("updated_at", sa.DateTime(), nullable=False),

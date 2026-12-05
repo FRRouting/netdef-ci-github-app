@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from netdef_ci.jobs.registry import HANDLERS
 from netdef_ci.workers import (  # noqa: F401  (imported for their @job_handler registrations)
+    check_subscription_user,
     ci_job_fetch_topotest_failures,
     ci_job_status,
     create_execution_by_command,

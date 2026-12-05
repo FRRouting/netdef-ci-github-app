@@ -331,6 +331,17 @@ def test_username_lookup_uses_id_or_login_and_swallows_errors(suite, mock_api) -
     assert check.fetch_username("ghost") is None
 
 
+def test_user_exists_is_false_only_on_404(suite, mock_api) -> None:
+    mock_api.get(f"{API}/users/bob").respond(200, json={"login": "bob"})
+    mock_api.get(f"{API}/users/ghost").respond(404, json={})
+    mock_api.get(f"{API}/users/flaky").respond(422, json={})
+    check = make(suite)
+    assert check.user_exists("bob") is True
+    assert check.user_exists("ghost") is False
+    with pytest.raises(GithubError):
+        check.user_exists("flaky")
+
+
 def test_reactions_and_check_run_listing(suite, mock_api) -> None:
     import json
 

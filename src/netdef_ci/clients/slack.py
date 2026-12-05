@@ -215,6 +215,10 @@ class SlackBot:
         reason = self._invalid_rerun_message(stage)
         self._send_user("invalid_rerun_dm", reason, subscription.slack_user_id)
 
+    def invalid_subscription_dm(self, login: str, slack_user_id: str) -> None:
+        message = f"Subscription to GitHub user '{login}' removed: Invalid GitHub username"
+        self._send_user("invalid_subscription_dm", message, slack_user_id)
+
     def notify_errors(self, job: CiJob) -> None:
         self._notify_job(job, "error", ("all", "errors"))
 

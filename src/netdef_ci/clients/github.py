@@ -377,6 +377,14 @@ class GithubCheck:
         except Exception:
             return None
 
+    def user_exists(self, login: str) -> bool:
+        """False only when GitHub answers 404; any other failure raises (GithubError), so a caller can retry."""
+        try:
+            self._request("GET", f"/users/{login}")
+        except GithubNotFound:
+            return False
+        return True
+
     def installation_id(self) -> int:
         return self._app_auth().installation_id(github_http_logger(self._pr_id))
 

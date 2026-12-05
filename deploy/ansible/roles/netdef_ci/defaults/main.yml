@@ -70,6 +70,8 @@ netdef_ci_job_workers:
   - {name: poll-jobs-without-webhook, queues: "poll_jobs_without_webhook"}
   - {name: sync-pending-jobs, queues: "sync_pending_jobs"}
   - {name: revert-retry-check, queues: "revert_retry_check"}
+  # GitHub lookup of the login of a new Slack user subscription (`/slack`), kept out of the request.
+  - {name: check-subscription-user, queues: "check_subscription_user"}
 # Periodic tasks (systemd timers). Choose the calendar that fits your reconciliation needs.
 netdef_ci_timers:
   watchdog: {enabled: true, on_calendar: "*:0/15"}

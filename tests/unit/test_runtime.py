@@ -232,6 +232,7 @@ def test_registered_handlers_cover_every_enqueued_job_name() -> None:
         "poll_jobs_without_webhook",
         "sync_pending_jobs",
         "revert_retry_check",
+        "check_subscription_user",
     }
 
 

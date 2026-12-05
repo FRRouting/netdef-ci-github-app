@@ -173,3 +173,10 @@ def test_flush_reports_notifications_left_behind(session) -> None:
     assert bot.flush(0.05) is False
     stuck.set()
     assert bot.flush(5)
+
+
+def test_invalid_subscription_dm_goes_to_the_slack_user(bot, rec) -> None:
+    bot.invalid_subscription_dm("ghost", "U9")
+    assert rec.bodies() == [
+        {"message": "Subscription to GitHub user 'ghost' removed: Invalid GitHub username", "slack_user_id": "U9"}
+    ]
