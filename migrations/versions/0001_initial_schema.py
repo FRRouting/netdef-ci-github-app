@@ -1,3 +1,11 @@
+#  SPDX-License-Identifier: BSD-2-Clause
+#
+#  versions/0001_initial_schema.py
+#  Part of NetDEF CI System
+#
+#  Copyright (c) 2026 by
+#  Network Device Education Foundation, Inc. ("NetDEF")
+
 """Initial schema: the domain tables of the CI app.
 
 On a database that already has these tables nothing is changed, so the revision can simply be applied (or stamped). On an empty database the tables are created with the same layout.

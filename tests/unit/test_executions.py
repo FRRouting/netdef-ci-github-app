@@ -67,7 +67,22 @@ def test_new_execution_starts_plan_and_creates_stages_and_jobs(session, ready, b
     timeout = session.scalars(select(Job).where(Job.handler == "timeout_execution")).one()
     assert timeout.args == [suite.id] and timedelta(minutes=9) < timeout.run_at - utcnow() <= timedelta(minutes=10)
     assert slack.names() == ["started"]
-    assert session.scalars(select(GithubUser)).one().github_id == 4242
+    user = session.scalars(select(GithubUser)).one()
+    assert user.github_id == 4242 and user.github_login == "user4242"
+    assert suite.github_user_id == user.id and pr.github_user_id == user.id  # linked by the job, not the webhook
+
+
+def test_user_lookup_failure_does_not_stop_the_execution(session, ready, bamboo, github, monkeypatch) -> None:
+    pr, plan = ready
+
+    def explode(_github_id):
+        raise RuntimeError("GitHub users down")
+
+    monkeypatch.setattr(github, "fetch_username", explode)
+    assert CreateExecutionByPlan.run(session, pr.id, payloads.pull_request(), plan.id) == (200, "Pull Request created")
+    assert bamboo.submissions  # the plan was started
+    user = session.scalars(select(GithubUser)).one()
+    assert user.github_id == 4242 and user.github_login is None  # row kept, details unknown
 
 
 def test_previous_running_execution_is_cancelled_and_linked(session, ready, bamboo, github) -> None:

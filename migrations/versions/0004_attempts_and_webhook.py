@@ -1,3 +1,11 @@
+#  SPDX-License-Identifier: BSD-2-Clause
+#
+#  versions/0004_attempts_and_webhook.py
+#  Part of NetDEF CI System
+#
+#  Copyright (c) 2026 by
+#  Network Device Education Foundation, Inc. ("NetDEF")
+
 """Columns of the Ruby 2.5.0 / PR 155 changes: the attempt of each topotest failure and whether a CI job calls back.
 
 - `topotest_failures.attempt`: partial retries reuse the CiJob, so each failure records the attempt (`ci_jobs.retry`)

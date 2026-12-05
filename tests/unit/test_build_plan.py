@@ -38,7 +38,7 @@ def test_unplanned_repository_returns_422(session, clients) -> None:
 
 
 @pytest.mark.parametrize("action", ["opened", "synchronize", "reopened"])
-def test_valid_event_creates_pr_user_and_schedules_one_job_per_plan(session, clients, action) -> None:
+def test_valid_event_creates_pr_and_schedules_one_job_per_plan(session, clients, action) -> None:
     f.plan(session, name="a")
     f.plan(session, name="b", bamboo="PROJ-OTHER")
     f.plan(session, repo="other/repo", name="elsewhere")
@@ -47,8 +47,6 @@ def test_valid_event_creates_pr_user_and_schedules_one_job_per_plan(session, cli
     pr = session.scalars(select(PullRequest)).one()
     assert (pr.author, pr.branch_name, pr.repository) == ("alice", "feature", "org/repo")
     assert len(pr.plans) == 2
-    user = session.scalars(select(GithubUser)).one()
-    assert user.github_id == 4242 and user.github_login == "user4242" and pr.github_user_id == user.id
     jobs = session.scalars(select(Job).order_by(Job.id)).all()
     assert [j.handler for j in jobs] == ["create_execution_by_plan"] * 2
     assert [j.queue for j in jobs] == ["create_execution_by_plan"] * 2
@@ -69,7 +67,6 @@ def test_existing_pr_is_updated_and_plans_move_to_the_latest_pr(session, clients
     code, _ = BuildPlan(session, payload).create()
     session.refresh(first)
     assert code == 200 and first.branch_name == "renamed" and len(first.plans) == 1
-    assert session.scalars(select(GithubUser)).all().__len__() == 1
 
 
 def test_a_new_push_does_not_rewrite_plans_that_already_belong_to_the_pr(session, clients) -> None:
@@ -96,15 +93,15 @@ def test_missing_fields_do_not_create_a_pull_request(session, clients) -> None:
     assert session.scalars(select(Plan)).all() == []
 
 
-def test_user_lookup_failure_does_not_abort_scheduling(session, clients) -> None:
+def test_webhook_does_not_call_github(session, clients, github) -> None:
+    """The author's GitHub data is fetched by the execution job: a slow GitHub cannot delay the webhook."""
     from netdef_ci import container
 
     f.plan(session)
 
-    def broken(_suite):
-        raise RuntimeError("Github Authentication Failed")
+    def unreachable(_suite):
+        raise AssertionError("the webhook must not build a GitHub client")
 
-    container.override(github_factory=broken)
+    container.override(github_factory=unreachable)
     assert BuildPlan(session, payloads.pull_request()).create() == (200, "Scheduled Plan Runs")
-    user = session.scalars(select(GithubUser)).one()
-    assert user.github_id == 4242 and user.github_login is None  # row kept, details unknown
+    assert session.scalars(select(GithubUser)).all() == []

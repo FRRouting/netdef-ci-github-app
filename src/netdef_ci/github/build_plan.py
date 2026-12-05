@@ -15,22 +15,14 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from netdef_ci.github.user_info import sync_user_info
 from netdef_ci.helpers.config import get_settings
 from netdef_ci.helpers.logs import Log
+from netdef_ci.helpers.payload import dig
 from netdef_ci.jobs import queue as jobs_queue
 from netdef_ci.models import Plan, PullRequest
 
 Response = tuple[int, str]
 ACTIONS = ("opened", "synchronize", "reopened")
-
-
-def _dig(data: Any, *keys: str) -> Any:
-    for key in keys:
-        if not isinstance(data, dict):
-            return None
-        data = data.get(key)
-    return data
 
 
 class BuildPlan:
@@ -54,8 +46,8 @@ class BuildPlan:
     # ------------------------------------------------------------------
     def _fetch_pull_request(self) -> PullRequest | None:
         number = self.payload.get("number")
-        repository = _dig(self.payload, "repository", "full_name")
-        branch = _dig(self.payload, "pull_request", "head", "ref")
+        repository = dig(self.payload, "repository", "full_name")
+        branch = dig(self.payload, "pull_request", "head", "ref")
         pull_request = self.session.scalars(
             select(PullRequest)
             .where(PullRequest.github_pr_id == number, PullRequest.repository == repository)
@@ -66,15 +58,14 @@ class BuildPlan:
             pull_request.branch_name = branch
             self._add_plans(pull_request, repository)
             return pull_request
-        author = _dig(self.payload, "pull_request", "user", "login")
+        author = dig(self.payload, "pull_request", "user", "login")
         if not (author and number and branch and repository):  # required fields
             self.log.error("Pull request payload is missing required fields")
             return None
         pull_request = PullRequest(author=author, github_pr_id=number, branch_name=branch, repository=repository)
         self.session.add(pull_request)
         self.session.commit()
-        self._add_plans(pull_request, repository)
-        sync_user_info(self.session, _dig(self.payload, "pull_request", "user", "id"), pull_request=pull_request)
+        self._add_plans(pull_request, repository)  # the author's GitHub data is fetched by the execution job
         return pull_request
 
     def _add_plans(self, pull_request: PullRequest, repository: str) -> None:

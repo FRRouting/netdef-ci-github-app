@@ -106,7 +106,10 @@ def test_failure_cancels_the_rest_and_a_comment_retries_only_what_failed(
     states = {s.name: s.state for s in session.scalars(select(Stage))}
     assert states == {"Build": Status.FAILURE, "Tests": Status.CANCELLED}
     assert github.by_name("[CI] Build")[-1]["conclusion"] == "failure"
-    assert "bgp.test test_peer" not in github.by_name("[CI] Build")[-1]["output"]["summary"] or True
+    summary = github.by_name("[CI] Build")[-1]["output"]["summary"]
+    assert "Jobs Failure: 1/1" in summary
+    assert f"- Build job -> https://ci.example.test/browse/{BLD}" in summary
+    assert "bgp.test test_peer" not in summary  # a build stage lists failed jobs, not topotest failures
     assert session.scalars(select(TopotestFailure)).one().test_case == "test_peer"
 
     comment = payloads.issue_comment("ci:retry", number=7)

@@ -1,3 +1,11 @@
+#  SPDX-License-Identifier: BSD-2-Clause
+#
+#  versions/0002_python_tables.py
+#  Part of NetDEF CI System
+#
+#  Copyright (c) 2026 by
+#  Network Device Education Foundation, Inc. ("NetDEF")
+
 """Tables used only by the Python implementation: background `jobs` queue and `webhook_deliveries`.
 
 Revision ID: 0002_python_tables

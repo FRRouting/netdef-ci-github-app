@@ -121,7 +121,7 @@ To only reconfigure without rebuilding Python: `--tags app`. Python is built onl
 ## Rollback
 
 ```bash
-# go back to the previous release (history in /opt/netdef-ci/.release_history, stack-like)
+# go back to the previous release (history in /opt/netdef-ci/.release_history: one line per switch, stack-like)
 ansible-playbook -i inventories/prod_frr_public/hosts.yml playbooks/rollback.yml --ask-vault-pass
 # or to a specific release
 ansible-playbook -i inventories/prod_frr_public/hosts.yml playbooks/rollback.yml --ask-vault-pass -e netdef_ci_rollback_to=<release-id>

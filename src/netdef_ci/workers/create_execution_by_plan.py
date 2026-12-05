@@ -211,7 +211,13 @@ class CreateExecutionByPlan:
 
     def _start_new_execution(self, plan: Plan) -> int:
         assert self.check_suite is not None
-        sync_user_info(self.session, dig(self.payload, "pull_request", "user", "id"), check_suite=self.check_suite)
+        # Here and not in the webhook: the GitHub lookup may wait on token renewal and retries.
+        sync_user_info(
+            self.session,
+            dig(self.payload, "pull_request", "user", "id"),
+            pull_request=self.pull_request,
+            check_suite=self.check_suite,
+        )
         run = PlanRun(self.check_suite, plan)
         run.ci_variables = ci_vars(self.github)
         return run.start_plan()

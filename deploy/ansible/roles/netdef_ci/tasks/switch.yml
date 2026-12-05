@@ -10,14 +10,12 @@
   register: netdef_ci_switch
   notify: Restart netdef-ci
 
-- name: Record the release in the deployment history (used by the rollback playbook)  # noqa: no-handler
-  ansible.builtin.lineinfile:
-    path: "{{ netdef_ci_history_file }}"
-    line: "{{ netdef_ci_release }}"
-    create: true
-    owner: root
-    group: root
-    mode: "0644"
+# One line per switch, appended even when the release is already listed (deploy A, B, A gives A, B, A): the rollback
+# takes the second-to-last line, so de-duplicating would make it pick the release that is running.
+- name: Record the release switch in the deployment history (used by the rollback playbook)  # noqa: no-handler
+  ansible.builtin.shell: >-
+    umask 022 && printf '%s\n' {{ netdef_ci_release | quote }} >> {{ netdef_ci_history_file | quote }}
+  changed_when: true
   when: netdef_ci_switch.changed
 
 - name: Restart the services now when something changed
