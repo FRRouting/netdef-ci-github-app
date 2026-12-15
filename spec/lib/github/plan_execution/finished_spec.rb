@@ -474,3 +474,157 @@ describe Github::PlanExecution::Finished, 'lookup and Bamboo failures' do
     end
   end
 end
+
+describe Github::PlanExecution::Finished, 'execution Bamboo already finished' do
+  let(:client) { instance_double(Octokit::Client) }
+  let(:check_suite) { create(:check_suite) }
+  let(:payload) { { 'bamboo_ref' => check_suite.bamboo_ci_ref } }
+  let(:url_status) { "https://127.0.0.1/rest/api/latest/result/status/#{check_suite.bamboo_ci_ref}" }
+  let(:life_cycle) { 'Finished' }
+
+  def stage_for(name, position, status)
+    configuration = create(:stage_configuration, github_check_run_name: name, position: position, mandatory: true)
+    create(:stage, check_suite: check_suite, name: name, configuration: configuration, status: status)
+  end
+
+  def job_in(stage, name, status)
+    create(:ci_job, check_suite: check_suite, stage: stage, name: name, status: status, check_ref: nil)
+  end
+
+  def bamboo_job(job, state) = { 'buildResultKey' => job.job_ref, 'state' => state, 'lifeCycleState' => 'Finished' }
+
+  before do
+    allow(File).to receive(:read).and_return('')
+    allow(OpenSSL::PKey::RSA).to receive(:new).and_return(OpenSSL::PKey::RSA.new(2048))
+    allow(Netrc).to receive(:read).and_return({ 'ci1.netdef.org' => %w[user password] })
+    allow(Octokit::Client).to receive(:new).and_return(client)
+    allow(client).to receive_messages(find_app_installations: [{ 'id' => 1 }],
+                                      create_app_installation_access_token: { token: 1 },
+                                      create_check_run: double(id: 99))
+    allow(client).to receive(:update_check_run) { |_repo, id, opts| { id: id, conclusion: opts[:conclusion] } }
+    allow(SlackBot.instance).to receive_messages(notify_success: nil, notify_errors: nil,
+                                                 execution_finished_notification: nil,
+                                                 stage_in_progress_notification: nil,
+                                                 stage_finished_notification: nil)
+
+    result = { 'lifeCycleState' => life_cycle, 'stages' => { 'stage' => bamboo_stages } }
+    stub_request(:get, %r{/rest/api/latest/result/#{check_suite.bamboo_ci_ref}\?})
+      .to_return(status: 200, body: result.to_json)
+  end
+
+  # FRR-PULLREQ3-26317: both lost-hook jobs had finished in Bamboo, the check stayed in_progress for days.
+  context 'when the last stage still waits for jobs whose hooks were lost' do
+    let(:tests) { stage_for('Basic Tests', 3, :in_progress) }
+    let!(:passed) { job_in(tests, 'TopoTests Part 2', :success) }
+    let!(:failed) { job_in(tests, 'TopoTests Part 4', :failure) }
+    let!(:never_started) { job_in(tests, 'AddressSanitizer', :queued) }
+    let!(:never_finished) { job_in(tests, 'TopoTests Part 1', :in_progress) }
+    let(:bamboo_stages) do
+      results = [bamboo_job(passed, 'Successful'), bamboo_job(failed, 'Failed'),
+                 bamboo_job(never_started, 'Successful'), bamboo_job(never_finished, 'Successful')]
+
+      [{ 'results' => { 'result' => results } }]
+    end
+
+    before do
+      stage_for('Verify Source', 1, :success)
+      stage_for('Build', 2, :success)
+    end
+
+    context 'when the status probe answers that the build is not building' do
+      before { stub_request(:get, url_status).to_return(status: 404, body: { 'message' => 'not building' }.to_json) }
+
+      it 'closes the jobs and the stage' do
+        expect(described_class.new(payload).finished).to eq([200, 'Finished'])
+
+        expect([never_started, never_finished].map { |job| job.reload.status }).to eq(%w[success success])
+        expect(tests.reload.status).to eq('failure')
+      end
+    end
+
+    context 'when the status probe is refused' do
+      before { stub_request(:get, url_status).to_return(status: 403, body: { 'message' => 'Forbidden' }.to_json) }
+
+      it 'trusts the build result, which says the build is over' do
+        expect(described_class.new(payload).finished).to eq([200, 'Finished'])
+        expect(tests.reload.status).to eq('failure')
+      end
+
+      context 'when the build result says it is still running' do
+        let(:life_cycle) { 'InProgress' }
+
+        it 'keeps the execution open' do
+          expect(described_class.new(payload).finished).to eq([200, 'Still running'])
+          expect(never_finished.reload.status).to eq('in_progress')
+        end
+      end
+    end
+
+    context 'when the status probe answers an error page' do
+      before { stub_request(:get, url_status).to_return(status: 502, body: '<html>Bad Gateway</html>') }
+
+      it 'trusts the build result' do
+        expect(described_class.new(payload).finished).to eq([200, 'Finished'])
+      end
+    end
+
+    context 'when GitHub refuses the update of one job' do
+      before do
+        stub_request(:get, url_status).to_return(status: 404, body: { 'message' => 'not building' }.to_json)
+        allow(SlackBot.instance).to receive(:notify_success).with(never_started).and_raise(StandardError, 'Slack down')
+      end
+
+      it 'still updates the other jobs and closes the stage' do
+        expect(described_class.new(payload).finished).to eq([200, 'Finished'])
+
+        expect(never_finished.reload.status).to eq('success')
+        expect(tests.reload.status).to eq('failure')
+      end
+    end
+  end
+
+  # FRR-PULLREQ3-26184: Checkout Code reported success, then failed in Bamboo; Verify Source stayed green and
+  # the Build stage reported its 23 jobs that never ran as failures.
+  context 'when a job reported success and then failed in Bamboo' do
+    let(:verify) { stage_for('Verify Source', 1, :success) }
+    let(:build) { stage_for('Build', 2, :in_progress) }
+    let(:tests) { stage_for('Basic Tests', 3, :queued) }
+    let!(:checkout) { job_in(verify, 'Checkout Code', :success) }
+    let!(:compile) { job_in(build, 'Debian 12 amd64 build', :queued) }
+    let!(:topotest) { job_in(tests, 'TopoTests Part 1', :queued) }
+    let(:bamboo_stages) do
+      [{ 'results' => { 'result' => [bamboo_job(checkout, 'Failed')] } },
+       { 'results' => { 'result' => [bamboo_job(compile, 'Unknown')] } },
+       { 'results' => { 'result' => [bamboo_job(topotest, 'Unknown')] } }]
+    end
+
+    before { stub_request(:get, url_status).to_return(status: 404, body: { 'message' => 'not building' }.to_json) }
+
+    it 'fails the job and its stage' do
+      described_class.new(payload).finished
+
+      expect(checkout.reload.status).to eq('failure')
+      expect(verify.reload.status).to eq('failure')
+      expect(SlackBot.instance).to have_received(:notify_errors).with(checkout)
+    end
+
+    it 'cancels the next stages as never run instead of failing them' do
+      described_class.new(payload).finished
+
+      expect([build.reload.status, tests.reload.status]).to eq(%w[cancelled cancelled])
+      expect(compile.reload.status).to eq('cancelled')
+    end
+
+    it 'keeps a job Bamboo also reports as successful' do
+      passed = [checkout, compile, topotest].map do |job|
+        { 'results' => { 'result' => [bamboo_job(job, 'Successful')] } }
+      end
+      stub_request(:get, %r{/rest/api/latest/result/#{check_suite.bamboo_ci_ref}\?})
+        .to_return(status: 200, body: { 'lifeCycleState' => 'Finished', 'stages' => { 'stage' => passed } }.to_json)
+
+      described_class.new(payload).finished
+
+      expect(checkout.reload.status).to eq('success')
+    end
+  end
+end
