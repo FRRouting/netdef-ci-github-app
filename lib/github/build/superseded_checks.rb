@@ -66,11 +66,15 @@ module Github
         !commit_reused?
       end
 
-      # A later execution of the pull request (any plan, e.g. a rerun) on the same commit owns its open checks.
+      # GitHub lists check runs by repository and commit, not by pull request. So the open checks may belong to a
+      # later execution of this pull request on the same commit (any plan, e.g. a rerun), or to any execution of
+      # another pull request of the repository that shares the commit (e.g. the same branch opened twice).
       def commit_reused?
         CheckSuite
-          .where(pull_request_id: @check_suite.pull_request_id, commit_sha_ref: @check_suite.commit_sha_ref)
-          .where('id > ?', @check_suite.id)
+          .joins(:pull_request)
+          .where(commit_sha_ref: @check_suite.commit_sha_ref, pull_requests: { repository: repository })
+          .where('check_suites.id > :id OR check_suites.pull_request_id <> :pr',
+                 id: @check_suite.id, pr: @check_suite.pull_request_id)
           .exists?
       end
 
@@ -78,13 +82,15 @@ module Github
         names = @check_suite.stages.map(&:check_run_name)
 
         OPEN_STATUSES.flat_map do |status|
-          answer = github.check_runs_for_ref(repository, @check_suite.commit_sha_ref, status: status)
+          answer = PrometheusMetrics.track_github('list_check_runs') do
+            github.check_runs_for_ref(repository, @check_suite.commit_sha_ref, status: status)
+          end
           Array(answer[:check_runs]).select { |run| names.include?(run[:name]) }
         end
       end
 
       def cancel(github, run)
-        closed = github.cancelled(run[:id], output(run[:name])).present?
+        closed = cancel_at_github(github, run).present?
         @logger.info("[#{self.class}] #{run[:name]} (#{run[:id]}) of #{@check_suite.bamboo_ci_ref} " \
                      "cancelled at GitHub: #{closed}")
 
@@ -92,6 +98,10 @@ module Github
       rescue StandardError => e
         @logger.error("[#{self.class}] #{run[:name]} (#{run[:id]}): #{e.class} #{e.message}")
         false
+      end
+
+      def cancel_at_github(github, run)
+        PrometheusMetrics.track_github('cancel_superseded_check') { github.cancelled(run[:id], output(run[:name])) }
       end
 
       def output(name)

@@ -54,6 +54,7 @@ module Github
 
         return [404, 'Check Suite not found'] if @check_suite.nil?
 
+        @failed_updates = []
         fetch_ci_execution
         build_status = fetch_build_status
 
@@ -137,10 +138,11 @@ module Github
 
       ##
       # Moves all tests that no longer exist in BambooCI to the skipped state.
+      # A job whose update just failed still exists in Bamboo: it stays open so the next run reads its result again.
       def clear_deleted_jobs
         github_check = Github::Check.new(@check_suite)
 
-        @check_suite.ci_jobs.where(status: %w[queued in_progress]).each do |ci_job|
+        @check_suite.ci_jobs.where(status: %w[queued in_progress]).where.not(id: @failed_updates).each do |ci_job|
           ci_job.skipped(github_check)
         end
       end
@@ -299,6 +301,7 @@ module Github
 
           update_stage_status(ci_job, result, github_check)
         rescue StandardError => e
+          @failed_updates << ci_job.id if ci_job
           @logger.error ">>> Updating #{result['buildResultKey']} failed: #{e.class} #{e.message}"
         end
       end

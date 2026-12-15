@@ -581,6 +581,21 @@ describe Github::PlanExecution::Finished, 'execution Bamboo already finished' do
         expect(tests.reload.status).to eq('failure')
       end
     end
+
+    context 'when the GitHub update of one job raises' do
+      before do
+        stub_request(:get, url_status).to_return(status: 404, body: { 'message' => 'not building' }.to_json)
+        never_finished.update(check_ref: 77)
+        allow(client).to receive(:update_check_run).with(anything, '77', anything).and_raise(Octokit::ServerError)
+      end
+
+      it 'leaves that job open for the next run instead of skipping it' do
+        expect(described_class.new(payload).finished).to eq([200, 'Finished'])
+
+        expect(never_finished.reload.status).to eq('in_progress')
+        expect(never_started.reload.status).to eq('success')
+      end
+    end
   end
 
   # FRR-PULLREQ3-26184: Checkout Code reported success, then failed in Bamboo; Verify Source stayed green and

@@ -107,6 +107,55 @@ describe Github::Build::SupersededChecks do
         expect(close).to eq(0)
       end
     end
+
+    context 'when another pull request of the repository runs on the old commit' do
+      before do
+        other = create(:pull_request, repository: pull_request.repository)
+        create(:check_suite, pull_request: other, plan: other.plans.last, commit_sha_ref: previous.commit_sha_ref,
+                             created_at: 1.day.ago)
+      end
+
+      it 'does not touch the checks, which may be that execution ones' do
+        expect(close).to eq(0)
+        expect(Github::Check).not_to have_received(:new)
+      end
+    end
+
+    context 'when a pull request of another repository uses the same commit' do
+      before do
+        other = create(:pull_request, repository: 'other/repo')
+        create(:check_suite, pull_request: other, plan: other.plans.last, commit_sha_ref: previous.commit_sha_ref)
+      end
+
+      it 'still closes the checks' do
+        expect(close).to eq(2)
+      end
+    end
+
+    context 'when an earlier execution of the same pull request ran on the old commit' do
+      before do
+        create(:check_suite, pull_request: pull_request, plan: plan, commit_sha_ref: previous.commit_sha_ref,
+                             id: previous.id - 1000)
+      end
+
+      it 'still closes the checks' do
+        expect(close).to eq(2)
+      end
+    end
+
+    it 'measures the GitHub calls' do
+      allow(PrometheusMetrics::GITHUB_REQUESTS).to receive(:increment)
+      allow(github).to receive(:cancelled).with(13, anything).and_raise(Octokit::ServerError)
+
+      close
+
+      expect(PrometheusMetrics::GITHUB_REQUESTS).to have_received(:increment)
+        .with(labels: { operation: 'list_check_runs', status: 'success' }).twice
+      expect(PrometheusMetrics::GITHUB_REQUESTS).to have_received(:increment)
+        .with(labels: { operation: 'cancel_superseded_check', status: 'success' })
+      expect(PrometheusMetrics::GITHUB_REQUESTS).to have_received(:increment)
+        .with(labels: { operation: 'cancel_superseded_check', status: 'error' })
+    end
   end
 
   describe '.sweep' do
