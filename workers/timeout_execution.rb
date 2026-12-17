@@ -24,6 +24,9 @@
 require_relative '../config/setup'
 
 class TimeoutExecution
+  # An execution still open this long after it was created is left to the watchdog: the chain stops.
+  MAX_AGE = 7 * 24 * 60 * 60 # seconds
+
   class << self
     ##
     # Handles the timeout logic for a given CheckSuite.
@@ -61,12 +64,30 @@ class TimeoutExecution
     # Calls the finished method of Github::PlanExecution::Finished with the hanged flag set to true.
     #
     # @param [CheckSuite] check_suite The CheckSuite to handle.
+    # Nothing else schedules the chain again, so an error (GitHub or Bamboo down) or an execution the forced
+    # close could not finish must not end it: it runs again in 30 minutes.
     def watchdog(check_suite)
       PrometheusMetrics::CI_TIMEOUTS.increment
 
-      Github::PlanExecution::Finished
+      result =
+        Github::PlanExecution::Finished
         .new({ 'check_suite_id' => check_suite.id, 'hanged' => true })
         .finished
+
+      keep_watching(check_suite)
+
+      result
+    rescue StandardError => e
+      @logger.error("Forced close of check_suite_id #{check_suite.id} failed: #{e.class} #{e.message}")
+      keep_watching(check_suite)
+
+      nil
+    end
+
+    def keep_watching(check_suite)
+      return if check_suite.reload.finished? or check_suite.created_at < MAX_AGE.seconds.ago
+
+      rescheduling(check_suite.id)
     end
 
     ##

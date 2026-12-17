@@ -38,6 +38,13 @@
         version: "{{ netdef_ci_resolved.stdout }}"
         force: true
 
+    - name: Describe the release by its git tag (shown in the Bamboo comments)  # noqa: command-instead-of-module
+      ansible.builtin.command:
+        cmd: git --git-dir={{ netdef_ci_base_dir }}/repo.git describe --tags --always "{{ netdef_ci_resolved.stdout }}"
+      register: netdef_ci_described
+      changed_when: false
+      failed_when: false
+
 - name: Unpack the source archive
   when: netdef_ci_source_strategy == 'archive'
   block:
@@ -64,6 +71,14 @@
 - name: Remember the release directory
   ansible.builtin.set_fact:
     netdef_ci_release_dir: "{{ netdef_ci_releases_dir }}/{{ netdef_ci_release }}"
+
+- name: Record the version of the release (read by the application)
+  ansible.builtin.copy:
+    dest: "{{ netdef_ci_release_dir }}/VERSION"
+    content: "{{ (netdef_ci_described.stdout | default('', true)) or netdef_ci_version or netdef_ci_release }}\n"
+    owner: root
+    group: root
+    mode: "0644"
 
 - name: Check that the release contains the application
   ansible.builtin.stat:

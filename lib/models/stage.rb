@@ -38,6 +38,11 @@ class Stage < ActiveRecord::Base
     jobs.where(status: %w[queued in_progress]).empty?
   end
 
+  # Name of the stage's check run at GitHub.
+  def check_run_name
+    github_stage_full_name(name)
+  end
+
   def enqueue(github, output: {}, agent: 'Github')
     # A new check run is already queued, so no update is needed right after creating it.
     check_run = github.create(github_stage_full_name(name), output: output)
