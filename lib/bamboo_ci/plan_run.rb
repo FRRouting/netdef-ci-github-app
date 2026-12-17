@@ -91,13 +91,14 @@ module BambooCi
     end
 
     def generate_comment
-      url = "https://github.com/#{@check_suite.pull_request.repository}/pull/#{@check_suite.pull_request.github_pr_id}"
-      comment = "GitHub Merge Request #{@check_suite.pull_request.github_pr_id} (#{url})\n"
-      comment += "for GitHub Repo #{@check_suite.pull_request.repository}, " \
-                 "branch #{@check_suite.merge_branch}\n\n"
-      comment += "Request to merge from #{@check_suite.pull_request.repository}\n"
+      pull_request = @check_suite.pull_request
+      url = "https://github.com/#{pull_request.repository}/pull/#{pull_request.github_pr_id}"
+      comment = "GitHub Merge Request #{pull_request.github_pr_id} (#{url})\n"
+      comment += "for GitHub Repo #{pull_request.repository}, branch #{@check_suite.merge_branch}\n\n"
+      comment += "Request to merge from #{pull_request.repository}\n"
       comment += "Merge Git Commit ID #{@check_suite.commit_sha_ref}"
       comment += " on top of base Git Commit ID #{@check_suite.base_sha_ref}"
+      comment += "\n\nOctoboo #{AppVersion.current}"
 
       logger(Logger::DEBUG, comment)
 

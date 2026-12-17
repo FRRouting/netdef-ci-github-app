@@ -48,10 +48,12 @@ describe BambooCi::PlanRun do
         "branch #{check_suite.merge_branch}\n\n" \
         "Request to merge from #{check_suite.pull_request.repository}\n" \
         "Merge Git Commit ID #{check_suite.commit_sha_ref} " \
-        "on top of base Git Commit ID #{check_suite.base_sha_ref}</content></comment>"
+        "on top of base Git Commit ID #{check_suite.base_sha_ref}\n\n" \
+        'Octoboo v1.2.3</content></comment>'
     end
 
     before do
+      allow(AppVersion).to receive(:current).and_return('v1.2.3')
       stub_request(:post, 'https://127.0.0.1/rest/api/latest/result/1/comment')
         .with(
           body: comment,

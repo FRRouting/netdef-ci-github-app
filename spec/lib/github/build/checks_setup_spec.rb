@@ -32,6 +32,7 @@ describe Github::Build::ChecksSetup do
     allow(fake_github_check).to receive(:create).and_return(double(id: 1))
     allow(fake_github_check).to receive(:cancelled)
     allow(fake_github_check).to receive(:fetch_username).and_return({})
+    allow(fake_github_check).to receive(:check_runs_for_ref).and_return({ check_runs: [] })
 
     allow(BambooCi::RunningPlan).to receive(:fetch).and_return([{ name: 'job', job_ref: 'JOB-1' }])
     allow(BambooCi::StopPlan).to receive(:comment)
@@ -57,7 +58,7 @@ describe Github::Build::ChecksSetup do
     it 'cancels them on the commit of the stopped execution' do
       setup.run
 
-      expect(Github::Check).to have_received(:new).with(previous)
+      expect(Github::Check).to have_received(:new).with(previous).at_least(:once)
     end
 
     it 'records the user who triggered the execution' do

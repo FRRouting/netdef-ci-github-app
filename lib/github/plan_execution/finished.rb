@@ -30,6 +30,8 @@ module Github
       include BambooCi::Api
 
       AUTH_REFUSED = [401, 403].freeze
+      # lifeCycleState of a build Bamboo no longer runs: completed, or stopped before its jobs ran.
+      OVER_STATES = %w[Finished NotBuilt].freeze
 
       ##
       # Initializes the Finished class with the given payload.
@@ -52,6 +54,7 @@ module Github
 
         return [404, 'Check Suite not found'] if @check_suite.nil?
 
+        @failed_updates = []
         fetch_ci_execution
         build_status = fetch_build_status
 
@@ -80,6 +83,10 @@ module Github
       # @param [Hash] build_status The build status.
       # @return [Boolean] Returns true if the build is still in progress, false otherwise.
       def in_progress?(build_status)
+        # The status probe answers 404 once the build is over, but any other answer (refused credentials, error
+        # page, timeout) kept a finished execution open for good. The build result read just before settles it.
+        return false if build_over?
+
         # Bamboo unreachable or unexpected answer: assume it is still running
         return true unless build_status.is_a?(Hash)
 
@@ -93,6 +100,10 @@ module Github
       end
 
       private
+
+      def build_over?
+        @result.is_a?(Hash) and OVER_STATES.include?(@result['lifeCycleState'])
+      end
 
       ##
       # Looks up the CheckSuite by Bamboo reference, falling back to the ID.
@@ -127,10 +138,11 @@ module Github
 
       ##
       # Moves all tests that no longer exist in BambooCI to the skipped state.
+      # A job whose update just failed still exists in Bamboo: it stays open so the next run reads its result again.
       def clear_deleted_jobs
         github_check = Github::Check.new(@check_suite)
 
-        @check_suite.ci_jobs.where(status: %w[queued in_progress]).each do |ci_job|
+        @check_suite.ci_jobs.where(status: %w[queued in_progress]).where.not(id: @failed_updates).each do |ci_job|
           ci_job.skipped(github_check)
         end
       end
@@ -168,9 +180,27 @@ module Github
       # @param [Hash] result The result of the CI job.
       # @param [Github::Check] github The Github check instance.
       def update_stage_status(ci_job, result, github)
-        return if ci_job.nil? || (ci_job.finished? && !ci_job.job_ref.nil?)
+        return if ci_job.nil?
+        return correct_reported_success(ci_job, github) if failed_after_success?(ci_job, result)
+        return if ci_job.finished? && !ci_job.job_ref.nil?
 
         update_ci_job_status(github, ci_job, result['state'])
+      end
+
+      # The hook runs as a task inside the job, so a later task (e.g. packing the source in Checkout Code) can
+      # still fail the job in Bamboo after it reported success. Bamboo's result is final once the build is over.
+      def failed_after_success?(ci_job, result)
+        ci_job.success? and result['state'] == 'Failed'
+      end
+
+      # The stage summary then fails the stage and, when it is mandatory, cancels the next ones as never run,
+      # instead of the next stage reporting its jobs that Bamboo never started as failures.
+      def correct_reported_success(ci_job, github)
+        @logger.warn ">>> #{ci_job.job_ref} reported success but Bamboo says Failed: marking it as failure"
+
+        ci_job.failure(github, output: create_output_message(ci_job), agent: 'WatchDog')
+        slack_notify_failure(ci_job)
+        build_summary(ci_job)
       end
 
       ##
@@ -263,11 +293,16 @@ module Github
         end
       end
 
+      # An error on one job (e.g. a GitHub update refused) must not keep the others, and the stage summaries
+      # built after them, from being updated: that job stays open and the next run reads it again.
       def check_stage(stage, github_check)
         stage.dig('results', 'result')&.each do |result|
           ci_job = CiJob.find_by(job_ref: result['buildResultKey'], check_suite_id: @check_suite.id)
 
           update_stage_status(ci_job, result, github_check)
+        rescue StandardError => e
+          @failed_updates << ci_job.id if ci_job
+          @logger.error ">>> Updating #{result['buildResultKey']} failed: #{e.class} #{e.message}"
         end
       end
 

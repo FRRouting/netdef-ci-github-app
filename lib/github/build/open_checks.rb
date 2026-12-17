@@ -8,6 +8,8 @@
 #
 #  frozen_string_literal: true
 
+require_relative 'superseded_checks'
+
 module Github
   module Build
     # Cancels the queued / running jobs and stages of a stopped execution. Shared by the new-commit flow
@@ -30,7 +32,9 @@ module Github
       # A newer execution replaced this one while its GitHub setup was pending. The newer one only stops
       # suites with a job in progress, so this build is stopped here. Its open jobs and stages are closed in
       # the database only: a new 'cancelled' check run would carry the same name as the newer execution's
-      # checks on the same commit and hide them. Returns false when Bamboo refused to stop the build.
+      # checks on the same commit and hide them. The check runs this setup already created stay open at
+      # GitHub, so when the newer execution is on another commit they are completed (SupersededChecks).
+      # Returns false when Bamboo refused to stop the build.
       def self.close_superseded(check_suite)
         return false unless BambooCi::StopPlan.stop_execution(check_suite.bamboo_ci_ref)
 
@@ -38,7 +42,17 @@ module Github
         check_suite.ci_jobs.where(status: STATUSES).update_all(status: cancelled)
         check_suite.stages.where(status: STATUSES).update_all(status: cancelled)
 
+        Github::Build::SupersededChecks.new(check_suite, newest_after(check_suite)).close
+
         true
+      end
+
+      def self.newest_after(check_suite)
+        CheckSuite
+          .where(pull_request_id: check_suite.pull_request_id, plan_id: check_suite.plan_id)
+          .where.not(bamboo_ci_ref: nil)
+          .where('id > ?', check_suite.id)
+          .last
       end
     end
   end

@@ -38,6 +38,20 @@ module PrometheusMetrics
     raise
   end
 
+  # Only records metrics: an error raised by the block is counted and raised again for the caller to handle.
+  # An empty answer (Octokit gives nil or {} when GitHub refused the request) counts as an error.
+  def self.track_github(operation)
+    start = Time.now
+    result = yield
+    GITHUB_REQUESTS.increment(labels: { operation: operation, status: result.present? ? 'success' : 'error' })
+    GITHUB_DURATION.observe(Time.now - start, labels: { operation: operation })
+    result
+  rescue StandardError
+    GITHUB_REQUESTS.increment(labels: { operation: operation, status: 'error' })
+    GITHUB_DURATION.observe(Time.now - start, labels: { operation: operation })
+    raise
+  end
+
   def self.track_slack(type)
     result = yield
     SLACK_NOTIFICATIONS.increment(labels: { type: type, status: result.nil? ? 'error' : 'sent' })

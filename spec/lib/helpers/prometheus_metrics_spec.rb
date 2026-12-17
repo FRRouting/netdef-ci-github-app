@@ -9,6 +9,39 @@
 #  frozen_string_literal: true
 
 describe PrometheusMetrics do
+  describe '.track_github' do
+    before do
+      allow(PrometheusMetrics::GITHUB_REQUESTS).to receive(:increment)
+      allow(PrometheusMetrics::GITHUB_DURATION).to receive(:observe)
+    end
+
+    it 'counts an answer as success, observes the duration and returns it' do
+      expect(PrometheusMetrics.track_github('list') { { id: 1 } }).to eq({ id: 1 })
+
+      expect(PrometheusMetrics::GITHUB_REQUESTS).to have_received(:increment)
+        .with(labels: { operation: 'list', status: 'success' })
+      expect(PrometheusMetrics::GITHUB_DURATION).to have_received(:observe)
+        .with(a_kind_of(Numeric), labels: { operation: 'list' })
+    end
+
+    it 'counts an empty answer as error' do
+      expect(PrometheusMetrics.track_github('cancel') { {} }).to eq({})
+
+      expect(PrometheusMetrics::GITHUB_REQUESTS).to have_received(:increment)
+        .with(labels: { operation: 'cancel', status: 'error' })
+    end
+
+    it 'counts an error, observes the duration and raises it again' do
+      expect { PrometheusMetrics.track_github('cancel') { raise StandardError, 'boom' } }
+        .to raise_error(StandardError, 'boom')
+
+      expect(PrometheusMetrics::GITHUB_REQUESTS).to have_received(:increment)
+        .with(labels: { operation: 'cancel', status: 'error' })
+      expect(PrometheusMetrics::GITHUB_DURATION).to have_received(:observe)
+        .with(a_kind_of(Numeric), labels: { operation: 'cancel' })
+    end
+  end
+
   describe '.track_bamboo' do
     context 'when the block succeeds with an HTTP response' do
       let(:result) { double(code: '200') }

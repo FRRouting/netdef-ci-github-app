@@ -54,13 +54,15 @@ module Github
       private
 
       # Marks the queued / running stages and jobs of the stopped execution as cancelled.
-      # Only touches what is still open, so calling it again is harmless.
+      # Only touches what is still open, so calling it again is harmless. The database may already hold them
+      # as closed while their check runs are open at GitHub, so those are read from GitHub and completed too.
       def cancel_previous_checks
         return if @previous_check_suite.nil?
 
         save_stopped_in_stage
 
         Github::Build::OpenChecks.cancel(@previous_check_suite)
+        Github::Build::SupersededChecks.new(@previous_check_suite, @check_suite).close
       end
 
       def github

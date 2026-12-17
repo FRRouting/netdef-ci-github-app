@@ -10,6 +10,7 @@
 
 require 'logger'
 require_relative '../lib/github/plan_execution/finished'
+require_relative '../lib/github/build/superseded_checks'
 
 class WatchDog
   def perform
@@ -21,6 +22,7 @@ class WatchDog
     @logger.info ">>> Suites that need to be updated: #{suites.size}"
 
     check(suites)
+    close_superseded_checks
 
     @logger.info '>>> Stopping watchdog'
   end
@@ -35,6 +37,14 @@ class WatchDog
       # One broken suite (e.g. a check run deleted at GitHub) must not stop the others
       @logger.error ">>> Suite #{check_suite.id} failed: #{e.class} #{e.message}"
     end
+  end
+
+  # Executions replaced by a newer commit whose check runs were left open at GitHub (see SupersededChecks).
+  def close_superseded_checks
+    closed = Github::Build::SupersededChecks.sweep
+    @logger.info ">>> Superseded check runs closed: #{closed}"
+  rescue StandardError => e
+    @logger.error ">>> Superseded checks sweep failed: #{e.class} #{e.message}"
   end
 
   def check_suites

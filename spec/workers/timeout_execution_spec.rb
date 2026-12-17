@@ -67,6 +67,7 @@ describe TimeoutExecution do
       allow(check_suite).to receive(:last_job_updated_at_timer).and_return(Time.now.utc + 3.hours,
                                                                            Time.now.utc - 3.hour)
       allow(finished_instance).to receive(:finished).and_return([200, 'Finished'])
+      allow(TimeoutExecution).to receive_message_chain(:delay, :timeout)
     end
 
     it 'calls timeout job' do
@@ -87,5 +88,59 @@ describe TimeoutExecution, 'suite without CI jobs' do
     allow(check_suite).to receive(:finished?).and_return(false)
 
     expect { described_class.timeout(check_suite.id) }.not_to raise_error
+  end
+end
+
+describe TimeoutExecution, 'forced close' do
+  let(:check_suite) { create(:check_suite, :with_in_progress) }
+  let(:finished_instance) { instance_double(Github::PlanExecution::Finished) }
+  let(:delayed) { double('delayed', timeout: nil) }
+
+  before do
+    check_suite.ci_jobs.update_all(updated_at: 3.hours.ago)
+    allow(Github::PlanExecution::Finished).to receive(:new).and_return(finished_instance)
+    allow(TimeoutExecution).to receive(:delay).and_return(delayed)
+  end
+
+  context 'when it closes the execution' do
+    before do
+      allow(finished_instance).to receive(:finished) do
+        check_suite.stages.update_all(status: Stage.statuses[:failure])
+        [200, 'Finished']
+      end
+    end
+
+    it 'ends the chain' do
+      expect(described_class.timeout(check_suite.id)).to eq([200, 'Finished'])
+      expect(TimeoutExecution).not_to have_received(:delay)
+    end
+  end
+
+  context 'when the execution is still open afterwards' do
+    before { allow(finished_instance).to receive(:finished).and_return([200, 'Finished']) }
+
+    it 'runs again later' do
+      described_class.timeout(check_suite.id)
+
+      expect(delayed).to have_received(:timeout).with(check_suite.id)
+    end
+
+    it 'gives up on an execution older than MAX_AGE' do
+      check_suite.update(created_at: 8.days.ago)
+
+      described_class.timeout(check_suite.id)
+
+      expect(TimeoutExecution).not_to have_received(:delay)
+    end
+  end
+
+  context 'when it raises' do
+    before { allow(finished_instance).to receive(:finished).and_raise(Octokit::ServerError) }
+
+    it 'keeps the chain alive instead of failing the job' do
+      expect(described_class.timeout(check_suite.id)).to be_nil
+
+      expect(delayed).to have_received(:timeout).with(check_suite.id)
+    end
   end
 end
