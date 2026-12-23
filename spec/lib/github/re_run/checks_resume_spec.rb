@@ -13,7 +13,7 @@ describe Github::ReRun::ChecksResume do
   let(:plan) { create(:plan) }
   let(:check_suite) { create(:check_suite, pull_request: pull_request) }
   let(:payload) { { 'sender' => { 'login' => 'user', 'id' => 1, 'type' => 'User' } } }
-  let(:fake_github_check) { instance_double(Github::Check) }
+  let(:fake_github_check) { instance_double(Github::Check, check_runs_for_ref: { check_runs: [] }) }
   let(:fake_action) { instance_double(Github::Build::Action, create_summary: true) }
 
   describe '.schedule' do

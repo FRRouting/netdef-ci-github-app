@@ -150,6 +150,19 @@ module PrometheusMetrics
     labels: %i[type status]
   )
 
+  # --- GitHub API integration ---
+
+  GITHUB_REQUESTS = REGISTRY.counter(
+    :github_api_requests_total,
+    docstring: 'Requests made to the GitHub API, by operation and outcome',
+    labels: %i[operation status]
+  )
+  GITHUB_DURATION = REGISTRY.histogram(
+    :github_api_request_duration_seconds,
+    docstring: 'Duration of GitHub API requests in seconds, by operation',
+    labels: [:operation]
+  )
+
   # --- Bamboo CI API integration ---
 
   BAMBOO_REQUESTS = REGISTRY.counter(

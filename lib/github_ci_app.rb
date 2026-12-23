@@ -39,6 +39,7 @@ require_relative 'github/build/jobs_without_webhook'
 require_relative 'github/build/webhook_detector'
 
 # Helpers libs
+require_relative 'helpers/app_version'
 require_relative 'helpers/configuration'
 require_relative 'helpers/delayed_job_lookup'
 require_relative 'helpers/github_logger'

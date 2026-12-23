@@ -9,3 +9,5 @@ config/production/*
 config/test/*
 
 logs/*
+
+VERSION
